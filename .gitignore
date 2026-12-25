@@ -1,0 +1,24 @@
+# Private owner material — never commit or publish (see AGENTS.md / README.md).
+# The research package, Xilog setup, Schneider documents and the Windows driver
+# stay under docs/ by the owner's choice, so docs/ is ignore-by-default and
+# only explicitly whitelisted engineering notes are tracked.
+docs/*
+!docs/decisions.md
+!docs/verification.md
+
+# Duplicate of the private session document (byte-identical to the copy in
+# docs/SCM-Record-132TV-Evidence/).
+SCM-Record-132TV-Session.md
+
+# Reserved for any future conventional private layout.
+.private/
+
+# direnv
+.direnv/
+
+# Mix / Elixir build artifacts
+app/_build/
+app/deps/
+app/erl_crash.dump
+*.beam
+.elixir_ls/
