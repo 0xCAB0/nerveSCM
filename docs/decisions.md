@@ -23,6 +23,79 @@ amendments applied in this sprint:
 
 All remaining decisions were approved as written.
 
+## Sprint 2 decisions (2026-12-25) — implemented, pending owner review
+
+The owner asked to begin Sprint 2 (README roadmap phase 2: local replay-only
+viewer, optionally Phoenix LiveView). The following decisions are recorded
+for review alongside the implementation; the protocol engine stays
+framework-independent.
+
+### D13 · Local Phoenix LiveView viewer, same Mix app, no database, no asset pipeline
+
+* **Location**: the viewer lives in the same `:scm_record` OTP application
+  under the `ScmRecordWeb` namespace. The protocol engine remains under
+  `ScmRecord` and is framework-free — enforced by `ArchitectureTest`
+  (engine sources never reference `ScmRecordWeb`, `Phoenix`, `Plug` or
+  `LiveView`; only the OTP composition root `ScmRecord.Application` wires
+  them together). The web layer depends on the engine; never the reverse.
+* **Dependencies** (`app/mix.lock`, committed separately): `phoenix` 1.8,
+  `phoenix_live_view` 1.2, `jason` 1.4, `bandit` 1.0 (pure-Elixir adapter),
+  and `lazy_html` (test-only LiveView DOM parser). No serial, UART, Nerves
+  or Circuits packages; no Ecto/Postgrex/SQLite.
+* **No database** (justified omission): replay sessions are ephemeral
+  in-memory folds of fixture files; there is nothing to persist, query or
+  migrate. Fixtures remain validated files selected by the viewer.
+* **No asset pipeline**: no esbuild, no node, no tailwind. The stylesheet is
+  a hand-written `priv/static/app.css`; LiveView's shipped `phoenix.js` and
+  `phoenix_live_view.js` are served directly from `deps/` via `Plug.Static`
+  in local development (the dev server must be started from `app/`). A
+  packaged deployment would copy those two files into `priv/static`; that
+  is out of scope for this sprint and no production deployment exists.
+* **Nix flake extension**: only `gcc` was added — the test-only `lazy_html`
+  package builds a small NIF through `elixir_make`/`cc_precompiler`. No
+  node/esbuild packages are needed because of the no-asset-pipeline choice.
+  `nix flake check --offline` still passes (x86_64).
+* **Local only**: dev listener binds `127.0.0.1:4100` (loopback); tests run
+  with `server: false` so the suite opens no socket. The dev/test
+  `secret_key_base` and salts in `config/` are explicitly placeholder
+  values, not credentials, and no production config is supplied.
+* **No control surface**: the router exposes one LiveView at `/` and
+  `/observer` — no APIs, no write actions, no machine commands.
+* **Hex note**: the Nix-bundled Hex 2.7.0 is incompatible with Elixir
+  1.19.7 (`Enum.__in__/2` undefined); Hex 2.8.0 was installed user-level via
+  `mix local.hex --force` (outside the repository) to fetch the locked
+  dependencies once.
+
+### D14 · Supervised replay sessions with deterministic, timer-free playback
+
+* `ScmRecord.Observer` is a `DynamicSupervisor` over `ScmRecord.Observer.Session`
+  GenServers, named through `ScmRecord.Observer.Registry` (decision D10
+  fulfilled: replay-only OTP wrapper — no transport, no timers, no device).
+  Invalid streams fail to start with the loader's reason instead of
+  producing an empty session; sessions are isolated and listable/switchable.
+* Playback is a cursor over the precomputed decoded event timeline.
+  Commands: `:reset`, `:next`, `:back`, `:last`, `{:seek, i}`; the cursor
+  clamps into `0..total` and only affects the view position. There are no
+  wall-clock ticks, keeping replay deterministic.
+* `ScmRecord.Observer.Snapshot` builds every view state purely: the applied
+  prefix (`events` before the cursor) is folded through the same
+  `Replay.to_state_events/2` + `State.apply_event/2` pipeline, so stepping
+  back reconstructs the earlier state exactly. Snapshots include current
+  observations and the separately preserved last-known values, plus a
+  stream-wide BCC/diagnostics summary.
+* Fixture selection scans the configured directory (default
+  `test/fixtures`) and lists only files accepted by
+  `Replay.load_stream/1`; ids are file stems (`stream-application`,
+  `stream-link`, `stream-damaged`).
+* `Replay.decode_events/1` now finalizes each direction's link parser at
+  stream end so a trailing partial frame surfaces as an `:incomplete` event
+  (attributed to the last record of that direction, bounded bytes, no
+  repair) — required for honest diagnostics in the viewer.
+* A new committed synthetic fixture `stream-damaged.json` demonstrates
+  parser errors and recovery (length-mismatched frame whose BCC still passes
+  modulo 250, invalid escape, trailing truncation). Labelled synthetic like
+  all other fixtures.
+
 ## D1 · Private material location
 
 The README's proposed layout (`.private/originals`, `.private/research`) was

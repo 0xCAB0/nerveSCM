@@ -131,3 +131,78 @@ record, never as a current value.
 7. **`ScmRecord.Observer` deferred until Sprint 2** (amendment D10). The
    pure pipeline is fully tested without it; the OTP wrapper is planned for
    the next sprint, replay-only and still transport-free.
+   **Updated:** implemented in Sprint 2 — see the Sprint 2 section below.
+
+## Sprint 2 — local offline Phoenix LiveView viewer (2026-12-25)
+
+Status: implemented, tested and demonstrated locally on loopback; decisions
+D13–D14 are recorded in `docs/decisions.md` and **pending owner review**.
+No database, no serial/UART/network path to any machine, no control actions.
+
+### Dependencies (locked in `app/mix.lock`, committed separately)
+
+`phoenix` 1.8.19, `phoenix_live_view` 1.2.18, `phoenix_html` 4.4.0,
+`phoenix_pubsub` 2.4.1, `phoenix_template` 1.1.0, `jason` 1.4.5, `bandit`
+1.16.0, `plug` 1.21.0, `plug_crypto` 2.2.1, `mime` 2.0.7, `telemetry`
+1.4.3, `thousand_island` 1.6.0, `websock` 0.5.4, `websock_adapter` 0.7.2,
+`hpax` 1.1.1; test-only: `lazy_html`, `cc_precompiler`, `elixir_make`,
+`fine`.
+
+Toolchain note: the Nix-bundled Hex 2.7.0 crashes under Elixir 1.19.7
+(`Enum.__in__/2` undefined). Hex 2.8.0 was installed user-level with
+`mix local.hex --force` (outside the repository). Network was used once to
+fetch the locked Hex packages. The flake was extended with `gcc` only
+(`lazy_html` builds a test-only NIF); `nix flake check --offline` passes
+for `x86_64-linux`.
+
+### Commands run
+
+```bash
+cd app
+mix format --check-formatted      # clean
+mix compile --warnings-as-errors  # clean
+mix test                          # 97 tests, 0 failures
+```
+
+New automated coverage:
+
+| Suite | Verifies |
+|---|---|
+| `ScmRecord.ObserverTest` | supervised session start / duplicate / stop; deterministic cursor commands with clamping; state reconstruction on step-back (exact equality); session isolation; invalid stream refused; damaged-fixture diagnostics (bcc pass, trust gate, incomplete buffered bytes) |
+| `ScmRecordWeb.ObserverLiveTest` | endpoint dispatch (`/`, `/observer`), stylesheet and vendored LiveView JS served; replay-only banner; fixture form creates supervised sessions; switching preserves each session's cursor; playback controls (`next`/`back`/`reset`/`last`), timeline seek; current vs last-known observations; BCC comparison details; recovery/error diagnostics; unknown fixture error |
+| `ScmRecord.ArchitectureTest` | engine sources never reference `ScmRecordWeb`/Phoenix/Plug/LiveView; web layer is presentation over engine + Observer; no Ecto/database references |
+| `ScmRecord.PrivacyTest` (updated) | dependency allow-list has no transport/DB packages; supervision tree contains only Registry, Observer, PubSub and the Endpoint |
+
+### Local demonstration worked (dev server, loopback only)
+
+Started with `cd app && mix phx.server` (dev config binds `127.0.0.1:4100`):
+
+```text
+GET /            -> 200
+GET /observer    -> 200   (contains "REPLAY ONLY — NOT CONNECTED TO ANY MACHINE.")
+GET /assets/app.css      -> 200 (3449 bytes)
+GET /assets/vendor/phoenix/phoenix.js -> 200 (64981 bytes)
+GET /assets/vendor/live_view/phoenix_live_view.js -> 200 (289704 bytes)
+fixture options rendered: stream-application, stream-damaged, stream-link
+listening socket: LISTEN 127.0.0.1:4100 (loopback only, verified with ss)
+WebSocket upgrade /live/websocket?vsn=2.0.0 (Origin http://127.0.0.1:4100)
+  -> HTTP/1.1 101 Switching Protocols
+```
+
+Interactive behaviour (playback, selection, switching, observations) is
+covered by the in-process LiveView tests above.
+
+### Sprint 2 limitations added
+
+1. The browser-side JavaScript was verified at the protocol level (assets
+   served with 200, WebSocket upgrade 101) and the LiveView server-side
+   behaviour by `LiveViewTest`, but no real browser was executed by this
+   agent — a human should open `http://127.0.0.1:4100/observer` once to
+   confirm the client script renders interactively.
+2. LiveView's JavaScript is served from `deps/` in development, so the dev
+   server must be started from `app/`; bundling those files into
+   `priv/static` for packaging is deferred (no production deployment).
+3. `lazy_html` is test-only and builds a NIF; the flake now supplies `gcc`
+   for it.
+4. Photographic verification (D12) and a native aarch64 toolchain run
+   remain outstanding exactly as before.
