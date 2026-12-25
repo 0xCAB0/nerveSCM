@@ -5,6 +5,13 @@ executed on the development host unless explicitly marked otherwise. Nothing
 in this sprint touched a machine, a serial port, a legacy binary or the
 network.
 
+**Review status (2026-12-25):** the owner reviewed `docs/decisions.md` and
+approved it with four amendments — D5 (recovery metadata, bounded buffering
+evidence, provenance preservation and a trust gate), D8 (provenance-aware,
+session-scoped invalidation with separately preserved last-known values),
+D10 (Observer deferred until Sprint 2) and D12 (photographic verification
+recorded as outstanding). The amendments are implemented and verified below.
+
 ## Environment
 
 | Item | Recorded value |
@@ -44,10 +51,10 @@ git check-ignore -v docs/SCM-Record-132TV-Evidence/SOURCES.md   # ignored
 cd app
 mix format --check-formatted    # clean
 mix compile --warnings-as-errors # clean, no warnings
-mix test                        # 62 tests, 0 failures
+mix test                        # 74 tests, 0 failures
 ```
 
-Full suite output: `62 tests, 0 failures` (async suites; ExUnit seeds vary,
+Full suite output: `74 tests, 0 failures` (async suites; ExUnit seeds vary,
 results deterministic). All tests run offline; no serial device, port,
 socket or dependency download is involved (enforced by
 `ScmRecord.PrivacyTest`).
@@ -59,7 +66,7 @@ Driven from the verbatim copy of `fixtures/examples.json`:
 | Fixture | Required behavior | Verified result |
 |---|---|---|
 | `programme-83` | 83 only with documented context, assumed little-endian order, illustrative quality | `programme_number = 83`, quality `:illustrative`, `byte_order = :little` recorded as an explicit assumption, source `938914.pdf p. 18` |
-| `uncorrelated-reply` | Same bytes → unknown programme; previous value not current | quality `:unknown_context`, values empty; end-to-end the displayed 83 is withdrawn to `:unknown`/`nil` with an explanatory note |
+| `uncorrelated-reply` | Same bytes → unknown programme; previous value not current | quality `:unknown_context`, values empty; end-to-end the displayed 83 is withdrawn to `:unknown`/`nil` with an explanatory note, and preserved only in the separate last-known record |
 | `short-word` | Truncation → incomplete, no invented zero | quality `:incomplete`, raw fragment preserved `<<0x53>>`, no programme value |
 | `ambiguous-small-sum` | 249 → equal residues, no distinction | `mod_250 = 249`, `mod_256 = 249`, `distinguishing? = false` |
 | `distinct-residues` | 261 → 11 vs 5 | `mod_250 = 11`, `mod_256 = 5`, `distinguishing? = true` |
@@ -68,9 +75,11 @@ Driven from the verbatim copy of `fixtures/examples.json`:
 
 | Check | Verified behavior |
 |---|---|
-| Chunk boundaries | `ScmRecord.LinkTest` feeds one stream whole, byte-by-byte, and at **every** split point; events are identical (kind, status, raw, offsets, BCC verdicts) |
-| Escapes and corrupted length | Doubled `<DLE>` unescapes and counts twice in the BCC sum; a lying length byte yields `:length_mismatch` with raw retained; an invalid escape yields `:malformed` with raw retained and the parser resynchronizes; an oversized frame is bounded and surfaced |
-| Direction gap / stale data | A gap marker marks displayed facts `:stale` with their last reliable timestamp; unknown facts stay `:unknown`; no fresh sample is invented |
+| Chunk boundaries | `ScmRecord.LinkTest` feeds one stream whole, byte-by-byte, and at **every** split point; events are identical (kind, status, raw, offsets, BCC verdicts, recovery metadata) |
+| Escapes and corrupted length | Doubled `<DLE>` unescapes and counts twice in the BCC sum; a lying length byte yields `:length_mismatch` with raw retained; an invalid escape yields `:malformed` with raw retained plus explicit recovery metadata (`policy: :rescan_from_next_input_byte`, retained bytes, resumed offset), and the parser resynchronizes; an oversized frame is bounded (`:max_frame_bytes`) and surfaced with the same metadata |
+| Malformed/ambiguous events never reach trusted state | `Link.frame_trusted?/1` admits only complete frames with an agreeing declared length that pass at least one BCC hypothesis; unit tests cover every disqualifying kind, and a replay-level test feeds a length-damaged frame whose BCC still passes the modulo-250 hypothesis (constructed: length patched 14→17, BCC recomputed to 0x7F) and verifies it is surfaced, reported untrusted, and never routed into state; link events never become state events in this sprint |
+| Direction gap / stale data, scoped by session | A gap marker marks the affected session's displayed facts `:stale` with their last reliable timestamp; unknown facts stay `:unknown`; observations of other sessions are untouched; no fresh sample is invented |
+| Uncorrelated replies, scoped by session | A generic read-object reply withdraws only observations dependent on the same communication session, with an explanatory note; the withdrawn value is preserved separately via `State.fetch_last_known/2` and never shown as current |
 | Unit status mask | Only mask-valid bits interpreted; unmasked bits `:not_significant`; the 32-byte data section and 16-byte specific field kept raw (opaque) |
 | Privacy | Committed fixtures are synthetic/derived only, with document locators and no owner paths (test-enforced); the evidence package and all owner material are git-ignored |
 | Isolation | Zero deps; no transport references in `lib/` (test-enforced); empty supervision tree; the suite runs entirely offline |
@@ -84,8 +93,12 @@ book-example-18 | quality=:illustrative corr=:correlated values=%{programme_numb
 synthetic-uncorrelated-reply | quality=:unknown_context corr=:uncorrelated values=%{}
 synthetic-gap-marker | gap marker
 synthetic-short-word | quality=:incomplete corr=:correlated values=%{}
-final: value=nil quality=:unknown
+current programme_number: value=nil quality=:unknown
+last-known programme_number: value=83 quality=:illustrative session="synthetic-replay-1"
 ```
+
+The withdrawn value survives only in the separately preserved last-known
+record, never as a current value.
 
 `ScmRecord.Protocol.Link.summarize/1` over the synthetic link stream
 (a candidate frame completing across a record boundary, a poll, EOT/ACK/NAK):
@@ -109,10 +122,12 @@ final: value=nil quality=:unknown
    listed components summing to 29). The section stays opaque.
 4. **Effective line settings unknown** (9600 vs 19200, parity, roles,
    addresses, P110/P111, firmware/options). No sprint code depends on them.
-5. **Photos not visually inspected by this agent** (no image rendering in
-   the session environment); the session's transcriptions and concordance
-   were used instead.
+5. **Photographic verification outstanding** (amendment D12). The photos
+   have not been inspected as images; the session's transcriptions were used
+   as unverified secondary aids only. Visual confirmation remains open work
+   for the owner or a session with image support.
 6. **ARM/Pi not verified.** The flake checks pass on x86_64 only; a native
    aarch64 run is required before any ARM claim.
-7. **`ScmRecord.Observer` not implemented** (deferred by decision D10; the
-   pure pipeline is fully tested without it).
+7. **`ScmRecord.Observer` deferred until Sprint 2** (amendment D10). The
+   pure pipeline is fully tested without it; the OTP wrapper is planned for
+   the next sprint, replay-only and still transport-free.

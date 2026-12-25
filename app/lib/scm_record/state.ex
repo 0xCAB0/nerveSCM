@@ -6,14 +6,24 @@ defmodule ScmRecord.State.Observation do
   withdrawn), `:incomplete` (a truncated fragment is pending, nothing
   displayed) or `:stale` (a recording gap invalidated it; the value and its
   last reliable timestamp remain visible as history, never as fresh data).
+
+  `:session` records which communication session's traffic set this value.
+  Invalidation is scoped by it (see `ScmRecord.State`): an observation from
+  one session is never withdrawn or staled by an event belonging to another.
   """
 
-  defstruct [:key, :value, :quality, :time_us, :source, :byte_order, notes: []]
+  defstruct [:key, :value, :quality, :time_us, :source, :byte_order, :session, notes: []]
 end
 
 defmodule ScmRecord.State.Event do
   @moduledoc """
   One qualified event reaching the reducer: a decoded value or a gap marker.
+
+  `:session` identifies the communication session the event belongs to
+  (typically the replay stream it was decoded from). When an event's scope
+  is unknown — for example a generic reply that cannot identify its object —
+  invalidation is limited to observations **dependent on the same session**,
+  never to unrelated sessions.
   """
 
   @enforce_keys [:kind]
@@ -26,6 +36,7 @@ defmodule ScmRecord.State.Event do
     :time_us,
     :source,
     :byte_order,
+    :session,
     assumptions: [],
     notes: []
   ]
@@ -39,12 +50,22 @@ defmodule ScmRecord.State do
   event that is correlated with a documented request context. Everything else
   is recorded without ever being promoted to display:
 
-    * an uncorrelated reply makes the affected key **unknown** — an earlier
-      value is withdrawn from display, never silently kept as current;
+    * an uncorrelated reply is **provenance-aware and scoped**: when the
+      object it describes is unknown, every observation *dependent on the
+      same communication session* is withdrawn to `:unknown` — an earlier
+      value never remains displayed as current, and observations from other
+      sessions are untouched;
     * an incomplete fragment changes nothing;
-    * a negative answer makes the key unknown with an explanatory note;
-    * a gap marker marks every observation **stale**, keeping the value and
-      its last reliable timestamp as history.
+    * a negative answer makes the key unknown with an explanatory note,
+      scoped to the same session;
+    * a gap marker marks the affected session's displayed observations
+      `:stale`, keeping the value and its last reliable timestamp as
+      history.
+
+  **Last-known values are preserved separately from current values**: every
+  displayed value is also stored in a last-known record, and a withdrawal or
+  gap never erases it — `fetch_last_known/2` exposes it for review while
+  `fetch/2` never shows it as current.
 
   Missing facts stay unknown; nothing is ever zero-filled. The reducer keeps
   an append-only history so a reviewer can trace every transition.
@@ -53,7 +74,7 @@ defmodule ScmRecord.State do
   alias ScmRecord.State.Event
   alias ScmRecord.State.Observation
 
-  defstruct observations: %{}, last_reliable_time_us: nil, history: [], gaps: 0
+  defstruct observations: %{}, last_known: %{}, last_reliable_time_us: nil, history: [], gaps: 0
 
   @displayable [:decoded, :illustrative]
 
@@ -79,13 +100,30 @@ defmodule ScmRecord.State do
     })
   end
 
+  @doc """
+  Fetches the preserved **last-known** observation for `key` — the last value
+  that was actually displayed, kept separately from current values. It is
+  review material only: `fetch/2` never reports it as current. A key that was
+  never displayed yields `:unknown`.
+  """
+  def fetch_last_known(%__MODULE__{last_known: last_known}, key) do
+    Map.get(last_known, key, %Observation{
+      key: key,
+      value: nil,
+      quality: :unknown,
+      notes: ["never displayed in this replay"]
+    })
+  end
+
   defp transition(state, %Event{kind: :gap} = event) do
-    # Only facts that were actually displayed become stale. Unknown facts
-    # stay unknown: a recording gap cannot make a missing fact "expired",
-    # and it must never invent a fresh sample.
+    # Only facts that were actually displayed — and belong to the gap's
+    # communication session — become stale. Unknown facts stay unknown: a
+    # recording gap cannot make a missing fact "expired", and it must never
+    # invent a fresh sample.
     observations =
       Map.new(state.observations, fn
-        {key, %Observation{quality: quality} = obs} when quality in @displayable ->
+        {key, %Observation{quality: quality, session: session} = obs}
+        when quality in @displayable and session == event.session ->
           {key, %Observation{obs | quality: :stale}}
 
         {key, obs} ->
@@ -107,16 +145,22 @@ defmodule ScmRecord.State do
       time_us: event.time_us,
       source: event.source,
       byte_order: event.byte_order,
+      session: event.session,
       notes: [assumption_note(event) | event.notes]
     }
 
-    %{state | observations: Map.put(state.observations, event.key, observation)}
+    state
+    |> Map.update!(:observations, &Map.put(&1, event.key, observation))
+    |> Map.update!(:last_known, &Map.put(&1, event.key, observation))
     |> maybe_advance_reliable_time(event)
   end
 
+  # A generic reply whose object cannot be identified: scope unknown, so
+  # every observation dependent on the *same communication session* is
+  # withdrawn. Other sessions are untouched. Last-known values are
+  # preserved (they live in state.last_known, set at display time).
   defp transition(state, %Event{kind: :value, quality: :unknown_context, key: :all} = event) do
-    invalidate_all(state)
-    |> keep_event_time(event)
+    invalidate_session(state, event)
   end
 
   defp transition(state, %Event{kind: :value, quality: :unknown_context} = event) do
@@ -139,33 +183,48 @@ defmodule ScmRecord.State do
     note_current(state, event, "event not displayable: kept for review only")
   end
 
+  # Keyed invalidation, scoped by session: an observation set by another
+  # communication session is not affected by this event.
   defp invalidate(state, event, reason) do
-    {obs, notes} =
-      case Map.get(state.observations, event.key) do
-        nil ->
-          {%Observation{key: event.key, value: nil, quality: :unknown},
-           ["#{reason}; no earlier value was displayed for this key"]}
+    case Map.get(state.observations, event.key) do
+      %Observation{session: session} = previous when session == event.session ->
+        withdrawn = %Observation{
+          key: event.key,
+          value: nil,
+          quality: :unknown,
+          time_us: previous.time_us,
+          source: previous.source,
+          byte_order: previous.byte_order,
+          session: previous.session,
+          notes: [
+            "#{reason}; the earlier value is withdrawn from display and preserved as last-known"
+          ]
+        }
 
-        previous ->
-          {%Observation{
-             key: event.key,
-             value: nil,
-             quality: :unknown,
-             time_us: previous.time_us,
-             source: previous.source,
-             byte_order: previous.byte_order
-           }, ["#{reason}; the earlier value is withdrawn from display and kept only in history"]}
-      end
+        %{state | observations: Map.put(state.observations, event.key, withdrawn)}
 
-    observations = Map.put(state.observations, event.key, %{obs | notes: notes ++ obs.notes})
+      %Observation{} ->
+        # Current value belongs to a different communication session.
+        state
 
-    %{state | observations: observations}
+      nil ->
+        placeholder = %Observation{
+          key: event.key,
+          value: nil,
+          quality: :unknown,
+          session: event.session,
+          notes: ["#{reason}; no earlier value was displayed for this key"]
+        }
+
+        %{state | observations: Map.put(state.observations, event.key, placeholder)}
+    end
   end
 
-  defp invalidate_all(state) do
+  defp invalidate_session(state, event) do
     observations =
       Map.new(state.observations, fn
-        {key, %Observation{} = obs} ->
+        {key, %Observation{quality: quality, session: session} = obs}
+        when quality in @displayable and session == event.session ->
           withdrawn = %Observation{
             key: key,
             value: nil,
@@ -173,20 +232,21 @@ defmodule ScmRecord.State do
             time_us: obs.time_us,
             source: obs.source,
             byte_order: obs.byte_order,
+            session: obs.session,
             notes: [
               "uncorrelated reply: the object it describes is unknown; the earlier " <>
-                "value is withdrawn from display and kept only in history"
-              | obs.notes
+                "value is withdrawn from display and preserved as last-known"
             ]
           }
 
           {key, withdrawn}
+
+        {key, obs} ->
+          {key, obs}
       end)
 
     %{state | observations: observations}
   end
-
-  defp keep_event_time(state, _event), do: state
 
   defp note_current(state, event, note) do
     case Map.get(state.observations, event.key) do
@@ -210,7 +270,9 @@ defmodule ScmRecord.State do
   defp maybe_advance_reliable_time(state, _event), do: state
 
   defp note_gap(state, _event) do
-    note = "recording gap: all observations marked stale; no fresh sample is invented"
+    note =
+      "recording gap: observations of this communication session marked stale; " <>
+        "no fresh sample is invented"
 
     observations =
       Map.new(state.observations, fn

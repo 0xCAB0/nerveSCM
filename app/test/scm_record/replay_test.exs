@@ -27,6 +27,7 @@ defmodule ScmRecord.ReplayTest do
 
   use ExUnit.Case, async: true
 
+  alias ScmRecord.Protocol.Link
   alias ScmRecord.ReplayTest.TmpJson
   alias ScmRecord.Replay
   alias ScmRecord.Replay.Record
@@ -137,6 +138,34 @@ defmodule ScmRecord.ReplayTest do
     assert state_events == []
   end
 
+  test "stream session identity is loaded and attached to state events" do
+    {:ok, stream} = Replay.load_stream(@stream_application)
+
+    assert stream.session_id == "synthetic-replay-1"
+
+    state_events =
+      Replay.to_state_events(Replay.decode_events(stream), session: stream.session_id)
+
+    assert state_events != []
+    assert Enum.all?(state_events, &(&1.session == "synthetic-replay-1"))
+  end
+
+  test "observe/1 passes the stream session into the reducer" do
+    {:ok, _events, state} = ScmRecord.observe(@stream_application)
+
+    {:ok, stream} = Replay.load_stream(@stream_application)
+    [first | _] = Replay.decode_events(stream)
+
+    state_one =
+      [first]
+      |> Replay.to_state_events(session: stream.session_id)
+      |> ScmRecord.observe()
+
+    observation = ScmRecord.State.fetch(state_one, :programme_number)
+    assert observation.session == "synthetic-replay-1"
+    assert state.gaps == 1
+  end
+
   describe "stream validation errors (temporary files)" do
     setup do
       dir = Path.join(System.tmp_dir!(), "scm-record-test-#{System.unique_integer()}")
@@ -241,6 +270,66 @@ defmodule ScmRecord.ReplayTest do
         })
 
       assert {:error, :non_monotonic_timestamps} = Replay.load_stream(path)
+    end
+
+    test "a length-damaged frame is never trusted state even when its BCC passes", %{dir: dir} do
+      # Constructed: the standard candidate frame with its declared length
+      # patched from 14 to 17, and the BCC recomputed (0x7F) so the printed
+      # modulo-250 hypothesis still passes. The lying length is the sole
+      # defect: this is exactly the "malformed or ambiguous" case that must
+      # never reach trusted replay state. A clean frame follows.
+      damaged_hex = "10 02 02 11 20 00 FE 54 00 00 36 00 B5 00 00 00 01 00 10 03 7F"
+      good_hex = "10 02 02 0E 20 00 FE 54 00 00 36 00 B5 00 00 00 01 00 10 03 7C"
+
+      path =
+        write_stream(dir, "damaged-frame.json", %{
+          "schema_version" => 1,
+          "session" => "damaged-replay",
+          "records" => [
+            %{
+              "source_id" => "synthetic-corrupted-length-frame",
+              "origin" => "synthetic",
+              "layer" => "link",
+              "direction" => "pc_to_cnc",
+              "time_us" => 1000,
+              "hex" => damaged_hex,
+              "source" =>
+                "constructed: declared length patched to 17 (actual body 14), BCC 0x7F " <>
+                  "recomputed for the modulo-250 hypothesis so the length is the only defect"
+            },
+            %{
+              "source_id" => "synthetic-clean-frame",
+              "origin" => "synthetic",
+              "layer" => "link",
+              "direction" => "pc_to_cnc",
+              "time_us" => 2000,
+              "hex" => good_hex,
+              "source" => "constructed clean frame, candidate framing per 938880.pdf pp. 40-42"
+            }
+          ]
+        })
+
+      {:ok, stream} = Replay.load_stream(path)
+      events = Replay.decode_events(stream)
+
+      frames = for {:link, _record, event} <- events, event.kind == :frame, do: event
+      assert length(frames) == 2
+
+      [damaged, good] = frames
+
+      # The damaged frame is closed and its BCC passes one printed hypothesis
+      # (ambiguous on its own) — but the declared length betrays it.
+      assert damaged.status == :length_mismatch
+      assert damaged.bcc.pass_mod_250
+      refute damaged.bcc.pass_mod_256
+      refute Link.frame_trusted?(damaged)
+
+      assert good.status == :complete
+      assert Link.frame_trusted?(good)
+
+      # And nothing from the link layer reaches trusted replay state either
+      # way, in this sprint or through the trust gate.
+      assert Replay.to_state_events(events, session: stream.session_id) == []
     end
   end
 end

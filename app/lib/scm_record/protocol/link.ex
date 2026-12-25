@@ -105,7 +105,13 @@ defmodule ScmRecord.Protocol.Link do
             offset_end: state.offset,
             direction: state.direction,
             frame: partial_frame(state),
-            detail: [:awaiting_more_input]
+            detail: [
+              :awaiting_more_input,
+              # Bounded-buffer evidence: exactly this many bytes are held,
+              # and the hold can never exceed the configured bound.
+              {:buffered_bytes, byte_size(state.raw)},
+              {:max_frame_bytes, state.max_frame_bytes}
+            ]
           }
 
           noise_events ++ [event]
@@ -141,6 +147,27 @@ defmodule ScmRecord.Protocol.Link do
       bcc_distinguishing: Enum.count(frames, & &1.bcc.distinguishes)
     }
   end
+
+  @doc """
+  Eligibility gate for any future routing of link events into trusted replay
+  state.
+
+  A frame is eligible only when it is structurally complete (`:complete`,
+  meaning its declared length agrees with the observed body) **and** it
+  passes at least one printed BCC hypothesis. A frame with a corrupted
+  length, an unpassed BCC, or any malformed/incomplete/poll/control event is
+  never eligible. Eligibility is still a property of the printed candidates,
+  not of the machine: nothing here validates the installation's framing.
+  """
+  def frame_trusted?(%Event{
+        kind: :frame,
+        status: :complete,
+        bcc: %{pass_mod_250: pass_250, pass_mod_256: pass_256}
+      }) do
+    pass_250 or pass_256
+  end
+
+  def frame_trusted?(_event), do: false
 
   defp count_kind(events, kind), do: Enum.count(events, &match?(%Event{kind: ^kind}, &1))
 
@@ -391,7 +418,11 @@ defmodule ScmRecord.Protocol.Link do
         offset_end: state.offset,
         direction: state.direction,
         frame: partial_frame(state),
-        detail: [{:max_frame_bytes, state.max_frame_bytes}, :raw_retained_up_to_bound]
+        detail:
+          [
+            {:max_frame_bytes, state.max_frame_bytes},
+            :raw_retained_up_to_bound
+          ] ++ recovery_detail(state)
       }
 
       {:oversized, [ev]}
@@ -410,8 +441,26 @@ defmodule ScmRecord.Protocol.Link do
         offset_end: state.offset,
         direction: state.direction,
         frame: partial_frame(state),
-        detail: [reason]
+        detail: [
+          reason
+          | recovery_detail(state)
+        ]
       }
+    ]
+  end
+
+  # Explicit recovery metadata: how the parser behaved after the damage.
+  # The policy is maximal visibility — nothing is discarded or repaired; the
+  # bytes after the damaged structure surface as noise until the next
+  # recognized delimiter, and every step is traceable via the offsets.
+  defp recovery_detail(state) do
+    [
+      {:recovery,
+       %{
+         policy: :rescan_from_next_input_byte,
+         damaged_bytes_retained: byte_size(state.raw),
+         resumed_scan_at_offset: state.offset
+       }}
     ]
   end
 

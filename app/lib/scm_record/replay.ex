@@ -32,12 +32,13 @@ defmodule ScmRecord.Replay do
 
   alias ScmRecord.Replay.Record
 
-  defstruct [:records, :time_base, :label]
+  defstruct [:records, :time_base, :label, :session_id]
 
   @type t :: %__MODULE__{
           records: [Record.t()],
           time_base: :monotonic_us | :none,
-          label: String.t() | nil
+          label: String.t() | nil,
+          session_id: String.t() | nil
         }
 
   @doc """
@@ -56,8 +57,20 @@ defmodule ScmRecord.Replay do
        %__MODULE__{
          records: records,
          time_base: time_base,
-         label: Map.get(doc, "label") || Map.get(doc, "scope")
+         label: Map.get(doc, "label") || Map.get(doc, "scope"),
+         # Optional identity of the communication session this stream
+         # records. Used to scope invalidation: an event whose affected
+         # object is unknown may only withdraw observations dependent on the
+         # same session.
+         session_id: session_id(doc)
        }}
+    end
+  end
+
+  defp session_id(doc) do
+    case Map.get(doc, "session") do
+      s when is_binary(s) and s != "" -> s
+      _ -> nil
     end
   end
 
@@ -122,29 +135,38 @@ defmodule ScmRecord.Replay do
   Correlated, modelled replies become value events under a stable key.
   An uncorrelated read-object reply cannot establish which object it
   describes, so it is routed with key `:all` — the reducer withdraws every
-  current value from display instead of keeping a previous one as current.
-  Link events are diagnostic only and never become state.
+  observation dependent on the same communication session instead of keeping
+  a previous one as current. Link events are diagnostic only and never
+  become state; a future routing of link frames into state must pass
+  `ScmRecord.Protocol.Link.frame_trusted?/1` first.
+
+  `opts` accepts `:session` (the communication session identity, normally
+  the loaded stream's `:session_id`); it is attached to every state event so
+  the reducer can scope invalidation by provenance.
   """
-  def to_state_events(stream_events) do
+  def to_state_events(stream_events, opts \\ []) do
+    session = Keyword.get(opts, :session)
+
     Enum.flat_map(stream_events, fn
       {:gap, record} ->
         [
           %ScmRecord.State.Event{
             kind: :gap,
             time_us: record.time_us,
-            source: record.source
+            source: record.source,
+            session: session
           }
         ]
 
       {:application, record, decoded} ->
-        state_event(record, decoded)
+        state_event(record, decoded, session)
 
       {:link, _record, _link_event} ->
         []
     end)
   end
 
-  defp state_event(record, %ScmRecord.Protocol.Application.Decoded{} = decoded) do
+  defp state_event(record, decoded, session) do
     {key, value} = observation_target(decoded)
 
     if is_nil(key) do
@@ -160,6 +182,7 @@ defmodule ScmRecord.Replay do
           time_us: record.time_us,
           source: decoded.provenance,
           byte_order: decoded.byte_order,
+          session: session,
           assumptions: decoded.assumptions,
           notes: Enum.map(decoded.notes, &note_text/1)
         }

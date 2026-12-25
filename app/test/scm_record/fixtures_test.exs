@@ -106,7 +106,10 @@ defmodule ScmRecord.FixturesTest do
     {:ok, stream} =
       Replay.load_stream(Path.expand("../fixtures/stream-application.json", __DIR__))
 
-    state = ScmRecord.observe(Replay.to_state_events(Replay.decode_events(stream)))
+    state_events =
+      Replay.to_state_events(Replay.decode_events(stream), session: stream.session_id)
+
+    state = ScmRecord.observe(state_events)
 
     programme = ScmRecord.State.fetch(state, :programme_number)
 
@@ -115,6 +118,12 @@ defmodule ScmRecord.FixturesTest do
 
     assert Enum.any?(programme.notes, &String.contains?(&1, "withdrawn from display")),
            "the withdrawn value must be explained, not silently kept"
+
+    # It is preserved as last-known for review, never as current.
+    last_known = ScmRecord.State.fetch_last_known(state, :programme_number)
+    assert last_known.value == 83
+    assert last_known.quality == :illustrative
+    assert last_known.session == "synthetic-replay-1"
   end
 
   test "short-word: a truncated word is incomplete, never zero-padded" do

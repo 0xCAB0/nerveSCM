@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "session": "synthetic-replay-1",
   "scope": "Constructed synthetic application replay stream for offline tests. Not captured from any machine. No link frame, no device endpoint. The first record is derived from the documented example on 938914.pdf p. 18; the rest are constructed around it.",
   "records": [
     {

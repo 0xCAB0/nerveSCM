@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "session": "synthetic-link-replay-1",
   "scope": "Constructed synthetic link-layer byte stream for offline parser tests. Not captured from any machine. The framing is the candidate structure transcribed from NUM 938880 §5.3 pp. 40-45; the embedded request fields are the documented example from 938914.pdf p. 18. The BCC byte follows the NUM-printed modulo-250 hypothesis (sum 624 -> 124); this is a constructed hypothesis test, not a validated machine rule.",
   "records": [
     {

@@ -41,7 +41,10 @@ defmodule ScmRecord do
   def observe(path) when is_binary(path) do
     with {:ok, stream} <- Replay.load_stream(path) do
       decoded = Replay.decode_events(stream)
-      state = observe(Replay.to_state_events(decoded))
+
+      state =
+        observe(Replay.to_state_events(decoded, session: stream.session_id))
+
       {:ok, decoded, state}
     end
   end

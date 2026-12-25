@@ -267,4 +267,85 @@ defmodule ScmRecord.LinkTest do
     refute event.bcc.pass_mod_250
     refute event.bcc.pass_mod_256
   end
+
+  test "malformed events carry explicit recovery metadata" do
+    bad_body = <<0x20, @dle, 0x41, 0x42>>
+    bad = <<@dle, @stx, 0x02, byte_size(bad_body), bad_body::binary, @dle, @etx, 0x00>>
+
+    [malformed | _] = events_of([bad])
+
+    assert {:recovery,
+            %{
+              policy: :rescan_from_next_input_byte,
+              damaged_bytes_retained: 7,
+              resumed_scan_at_offset: 7
+            }} in malformed.detail
+
+    # The damaged bytes themselves are retained, not repaired.
+    assert byte_size(malformed.raw) == 7
+  end
+
+  test "oversized events stay bounded and carry recovery metadata" do
+    big_body = :binary.copy(<<0x61>>, 40)
+    big_frame = build_frame(0x02, big_body, 250)
+
+    [oversized | _] = events_of([big_frame], max_frame_bytes: 20)
+
+    assert {:max_frame_bytes, 20} in oversized.detail
+
+    assert {:recovery,
+            %{
+              policy: :rescan_from_next_input_byte,
+              damaged_bytes_retained: byte_size(oversized.raw),
+              resumed_scan_at_offset: oversized.offset_end
+            }} in oversized.detail
+
+    # Bounded buffering: never more than the bound plus the one byte that
+    # crossed it.
+    assert byte_size(oversized.raw) <= 21
+  end
+
+  test "incomplete events report the bounded buffered bytes" do
+    frame = build_frame()
+    <<partial::binary-size(byte_size(frame) - 4), _rest::binary>> = frame
+
+    [event] = events_of([partial])
+
+    assert {:buffered_bytes, byte_size(partial)} in event.detail
+    assert {:max_frame_bytes, 512} in event.detail
+    assert byte_size(partial) <= 512
+  end
+
+  test "frame_trusted? admits only complete frames that pass a BCC hypothesis" do
+    # A clean frame that passes the modulo-250 hypothesis.
+    [good] = events_of([build_frame()])
+    assert Link.frame_trusted?(good)
+
+    # Corrupted length: structurally closed and BCC-consistent, but the
+    # declared length lies — never eligible for trusted state.
+    <<head::binary-size(3), _len, tail::binary>> = build_frame()
+    [mismatch] = events_of([head <> <<byte_size(@body) + 3>> <> tail])
+    assert mismatch.status == :length_mismatch
+    refute Link.frame_trusted?(mismatch)
+
+    # BCC passing neither hypothesis.
+    frame = build_frame()
+    <<a::binary-size(byte_size(frame) - 1), _bcc>> = frame
+    [neither] = events_of([a <> <<0x77>>])
+    assert neither.status == :complete
+    refute Link.frame_trusted?(neither)
+
+    # Malformed, incomplete, poll and control events are never eligible.
+    bad_body = <<0x20, @dle, 0x41>>
+    [malformed] = events_of([<<@dle, @stx, 0x02, 3, bad_body::binary>>])
+    refute Link.frame_trusted?(malformed)
+
+    <<partial::binary-size(byte_size(frame) - 4), _::binary>> = frame
+    [incomplete] = events_of([partial])
+    refute Link.frame_trusted?(incomplete)
+
+    [poll, control] = events_of([<<0x10, 0x05, 0x02, 0x04>>])
+    refute Link.frame_trusted?(poll)
+    refute Link.frame_trusted?(control)
+  end
 end

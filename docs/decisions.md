@@ -5,6 +5,24 @@ evidence. Anything not verified is recorded as open, never as assumed fact.
 Source locators are document IDs and page numbers; the private evidence
 package itself stays outside version control.
 
+## Review record (2026-12-25)
+
+The owner reviewed this log and approved all decisions, with four
+amendments applied in this sprint:
+
+- **D5 amended** — maximal-visibility resynchronization retained; explicit
+  recovery metadata, bounded-buffer evidence, provenance preservation and a
+  trust gate (`Link.frame_trusted?/1`) added, with tests proving malformed or
+  ambiguous link events never update trusted replay state.
+- **D8 replaced** — unconditional global invalidation replaced by
+  provenance-aware, session-scoped invalidation; last-known observations are
+  preserved separately from current values.
+- **D10 confirmed** — `ScmRecord.Observer` deferred until Sprint 2.
+- **D12 amended** — photographic verification is recorded as **outstanding**,
+  not as satisfied by transcriptions.
+
+All remaining decisions were approved as written.
+
 ## D1 · Private material location
 
 The README's proposed layout (`.private/originals`, `.private/research`) was
@@ -45,7 +63,7 @@ one hypothesis is a property of a printed formula, not of the machine. The
 arithmetic fixtures (249 indistinguishable, 261 → 11 vs 5) are implemented
 exactly as supplied and gate this behavior.
 
-## D5 · Candidate link framing and the declared length
+## D5 · Candidate link framing, recovery metadata and the trust gate
 
 The parser follows the candidate structure of 938880 §5.3 (pp. 40–45):
 `<DLE><ENQ><addr>` polls, standalone EOT/ACK/NAK, data frames
@@ -55,11 +73,28 @@ scan terminator**: the printed relation "length = TPDU + 6" reconciles with
 type (1) + distant address (5), so the parser compares the declared length
 with the observed unescaped body size and reports disagreement as
 `:length_mismatch` while retaining the raw bytes. A corrupted length can
-therefore never truncate or extend a frame silently. Buffering is bounded
-(`:max_frame_bytes`, default 512); overflow is surfaced as `:oversized` and
-the parser resynchronizes by scanning, leaving the remainder visible as
-noise. Resynchronization never repairs: everything consumed is retained in
-events with stream offsets.
+therefore never truncate or extend a frame silently.
+
+*Amended after review:* the resynchronization policy is **maximal
+visibility** — on damage the parser emits the malformed event with its raw
+bytes and explicit recovery metadata (`policy: :rescan_from_next_input_byte`,
+`damaged_bytes_retained`, `resumed_scan_at_offset`), then resumes scanning;
+the damaged structure's tail surfaces as noise until the next recognized
+delimiter, never silently discarded or repaired. Buffering stays bounded
+(`:max_frame_bytes`, default 512; overflow surfaced as `:oversized` with the
+same recovery metadata) and `:incomplete` events report
+`{:buffered_bytes, n}` against that bound, so partial input can always be
+traced back to its recording offsets (provenance preserved end to end).
+
+`Link.frame_trusted?/1` is the eligibility gate for any future routing of
+link events into trusted replay state: only structurally complete frames
+whose declared length agrees **and** which pass at least one printed BCC
+hypothesis are eligible; malformed, incomplete, length-mismatched and
+BCC-failing events never are. Tests prove it at two levels: unit tests over
+every disqualifying event kind, and a replay-level test in which a
+length-damaged frame whose BCC still passes one hypothesis is surfaced,
+reported untrusted, and never reaches state. In this sprint link events are
+diagnostic only and never become state at all.
 
 ## D6 · Application decoding requires explicit context
 
@@ -80,28 +115,46 @@ so the reducer interprets **only the mask-valid status bits** and keeps the
 32-byte data section and the 16-byte specific field as raw binaries. No
 offset is guessed.
 
-## D8 · Uncorrelated replies withdraw displayed values
+## D8 · Provenance-aware, session-scoped invalidation with preserved last-known values
 
-A generic read-object reply cannot establish which object it describes, so
-`Replay.to_state_events/1` routes it with key `:all` and the state reducer
-withdraws **every** currently displayed observation (quality `:unknown`,
-value `nil`, explanatory note, prior value kept only in the append-only
-history). This implements the fixture requirement that the same bytes
-`66 00 53 00` show 83 with context and unknown without it — the previous
-value is never shown as current.
+*Replaced after review (the original decision withdrew all displayed values
+unconditionally).*
 
-## D9 · Gaps stale only what was displayed
+Following FIRST-SPRINT and 938914 pp. 11, 17–18: a positive read-object reply
+(`0x66`) alone does not identify its object. Every observation records which
+**communication session** set it (`Observation.session`, from the replay
+stream's `session` identity), and every state event carries the session it
+belongs to. When an uncorrelated reply arrives — scope unknown — the reducer
+withdraws every observation **dependent on the same communication session**
+to `:unknown` with an explanatory note; observations belonging to other
+sessions are untouched, because the event has no provenance link to them.
+Keyed invalidation (a negative answer, or a context that states the family
+but not the word order) is scoped the same way. This still implements the
+fixture requirement exactly: the same bytes `66 00 53 00` show 83 with
+context and unknown without it — the previous value is never shown as
+current.
 
-A gap marker (recording gap/disconnection) marks observations that were
-actually displayed as `:stale`, keeping the value and its last reliable
-timestamp. Unknown facts stay `:unknown` — a gap cannot make a missing fact
-"expired" and never invents a fresh sample.
+**Last-known observations are preserved separately from current values**:
+each displayed value is stored in a distinct last-known record at display
+time, withdrawal and gaps never erase it, and `State.fetch_last_known/2`
+exposes it for review while `State.fetch/2` never reports it as current.
 
-## D10 · Observer deferred
+## D9 · Gaps stale only what was displayed, in the affected session
 
-`ScmRecord.Observer` (optional OTP wrapper around replay) is intentionally
-not implemented in this sprint. The pure functions are tested; an OTP layer
-would add no tested behavior yet. The supervision tree is empty by design.
+A gap marker (recording gap/disconnection) marks the affected session's
+observations that were actually displayed as `:stale`, keeping the value and
+its last reliable timestamp. Unknown facts stay `:unknown` — a gap cannot make
+a missing fact "expired", it never invents a fresh sample, and it never
+touches another session's observations.
+
+## D10 · Observer deferred until Sprint 2
+
+*Confirmed after review.* `ScmRecord.Observer` (the optional OTP wrapper
+around replay) is deferred **until Sprint 2**, not abandoned. The pure
+functions are fully tested; an OTP layer around them adds no tested behavior
+in this sprint. The supervision tree is empty by design. Sprint 2 may
+introduce it as a replay-only process — still without any transport, device
+or control function.
 
 ## D11 · Fixtures provenance
 
@@ -115,10 +168,15 @@ privacy test (`ScmRecord.PrivacyTest`) enforces the synthetic/derived-only
 rule, the absence of owner paths, zero dependencies and the absence of
 transport references in `lib/`.
 
-## D12 · Photos inspected via transcription only
+## D12 · Photographic verification outstanding
 
-The session environment cannot render WebP images, so the bookmarked photos
-(P07, P11, P23, P27, P36 and the rest) were reviewed through the session
-document's transcriptions, SOURCES.md's photo concordance and the atlas
-index, not pixel-by-pixel by this agent. This is recorded as a verification
-limit, not as full inspection.
+**The photographic evidence has not been verified.** The session environment
+cannot render WebP images, so the bookmarked photos (P07, P11, P23, P27, P36
+and the rest) have not been inspected as images by this agent. The session
+document's transcriptions and SOURCES.md's photo concordance were used as
+**secondary aids only** — they are not independently verified images, and
+no code decision relies on them beyond what the manuals themselves state.
+Visual confirmation of the photos (machine identity, driver dialogs, wiring
+sheet 64) remains **outstanding work**, to be done by the owner or in a
+session with image support, before any claim that depends on the photographs
+is treated as verified.

@@ -81,6 +81,102 @@ defmodule ScmRecord.StateTest do
     assert length(state.history) == 2
   end
 
+  test "the withdrawn value is preserved as last-known, separate from current" do
+    state =
+      State.new()
+      |> State.apply_event(value_event())
+      |> State.apply_event(
+        value_event(
+          quality: :unknown_context,
+          correlation: :uncorrelated,
+          value: nil,
+          key: :all
+        )
+      )
+
+    current = State.fetch(state, :programme_number)
+    assert current.value == nil
+    assert current.quality == :unknown
+
+    last_known = State.fetch_last_known(state, :programme_number)
+    assert last_known.value == 83
+    assert last_known.quality == :decoded
+    assert last_known.time_us == 1000
+    assert last_known.source == "938914.pdf p. 18"
+  end
+
+  test "a never-displayed key has no last-known value" do
+    state = State.new()
+
+    assert State.fetch_last_known(state, :programme_number).quality == :unknown
+    assert State.fetch_last_known(state, :programme_number).value == nil
+  end
+
+  test "an uncorrelated reply withdraws only its own session's observations" do
+    state =
+      State.new()
+      |> State.apply_event(value_event(session: "replay-A"))
+      |> State.apply_event(
+        value_event(
+          quality: :unknown_context,
+          correlation: :uncorrelated,
+          value: nil,
+          key: :all,
+          session: "replay-A"
+        )
+      )
+
+    observation = State.fetch(state, :programme_number)
+    assert observation.quality == :unknown
+    assert observation.value == nil
+
+    # The last-known record survives the withdrawal for review.
+    assert State.fetch_last_known(state, :programme_number).value == 83
+  end
+
+  test "an uncorrelated reply from another session withdraws nothing here" do
+    state =
+      State.new()
+      |> State.apply_event(value_event(session: "replay-A"))
+      |> State.apply_event(
+        value_event(
+          quality: :unknown_context,
+          correlation: :uncorrelated,
+          value: nil,
+          key: :all,
+          session: "replay-B"
+        )
+      )
+
+    observation = State.fetch(state, :programme_number)
+
+    # The current value belongs to replay-A's traffic; replay-B's
+    # uncorrelated reply has no provenance link to it.
+    assert observation.quality == :decoded
+    assert observation.value == 83
+  end
+
+  test "a gap stales only the affected session's observations" do
+    base =
+      State.new()
+      |> State.apply_event(value_event(session: "replay-A"))
+
+    untouched =
+      base
+      |> State.apply_event(%Event{kind: :gap, time_us: 5000, session: "replay-B"})
+
+    assert State.fetch(untouched, :programme_number).quality == :decoded
+
+    staled =
+      base
+      |> State.apply_event(%Event{kind: :gap, time_us: 5000, session: "replay-A"})
+
+    assert State.fetch(staled, :programme_number).quality == :stale
+
+    # The last-known value is still preserved for review.
+    assert State.fetch_last_known(staled, :programme_number).value == 83
+  end
+
   test "an incomplete fragment never clobbers a displayed value" do
     state =
       State.new()
