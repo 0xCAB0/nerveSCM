@@ -8,8 +8,13 @@ defmodule ScmRecord.Application do
   @impl true
   def start(_type, _args) do
     children = [
-      # Starts a worker by calling: ScmRecord.Worker.start_link(arg)
-      # {ScmRecord.Worker, arg}
+      # Replay session registry + supervisor (replay only, no transports).
+      {Registry, keys: :unique, name: ScmRecord.Observer.Registry},
+      ScmRecord.Observer,
+      # Local, offline, replay-only Phoenix viewer (loopback in dev; the
+      # listener is disabled entirely under test).
+      {Phoenix.PubSub, name: ScmRecordWeb.PubSub},
+      ScmRecordWeb.Endpoint
     ]
 
     # See https://hexdocs.pm/elixir/Supervisor.html

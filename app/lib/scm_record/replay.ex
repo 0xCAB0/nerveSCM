@@ -93,7 +93,7 @@ defmodule ScmRecord.Replay do
   Records with an unhandled layer are surfaced, never silently dropped.
   """
   def decode_events(%__MODULE__{records: records}) do
-    {events, _link_states} =
+    {events, link_states} =
       Enum.reduce(records, {[], %{}}, fn record, {acc, link_states} ->
         cond do
           record.gap ->
@@ -114,19 +114,30 @@ defmodule ScmRecord.Replay do
             {[{:application, record, decoded} | acc], link_states}
 
           record.layer == :link ->
-            parser =
+            {parser, _last_record} =
               Map.get(link_states, record.direction) ||
-                ScmRecord.Protocol.Link.init(direction: record.direction)
+                {ScmRecord.Protocol.Link.init(direction: record.direction), nil}
 
             {link_events, parser} = ScmRecord.Protocol.Link.push(parser, record.payload)
-            link_states = Map.put(link_states, record.direction, parser)
+            link_states = Map.put(link_states, record.direction, {parser, record})
 
             tagged = Enum.map(link_events, &{:link, record, &1})
             {Enum.reverse(tagged) ++ acc, link_states}
         end
       end)
 
-    Enum.reverse(events)
+    # End each direction's parser: a partial frame still buffered when the
+    # stream ends is surfaced as an incomplete event, never repaired. The
+    # event is attributed to the last record of that direction.
+    trailing =
+      link_states
+      |> Enum.sort_by(fn {direction, _} -> direction end)
+      |> Enum.flat_map(fn {_direction, {parser, last_record}} ->
+        {final_events, _parser} = ScmRecord.Protocol.Link.finalize(parser)
+        Enum.map(final_events, &{:link, last_record, &1})
+      end)
+
+    Enum.reverse(events) ++ trailing
   end
 
   @doc """

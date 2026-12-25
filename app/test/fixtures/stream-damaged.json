@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "session": "synthetic-damaged-replay",
+  "scope": "Constructed synthetic link-layer stream deliberately containing damage, for offline parser-diagnostics tests and the viewer demo. Not captured from any machine. Candidate framing per NUM 938880 §5.3 pp. 40-45. Records: one clean frame; one frame whose declared length lies (14 -> 17) while its BCC 0x7F still satisfies the printed modulo-250 hypothesis; one stream with an invalid escape sequence; one truncated frame at end of stream.",
+  "records": [
+    {
+      "source_id": "synthetic-clean-frame",
+      "origin": "synthetic",
+      "layer": "link",
+      "direction": "pc_to_cnc",
+      "time_us": 1000,
+      "hex": "10 02 02 0E 20 00 FE 54 00 00 36 00 B5 00 00 00 01 00 10 03 7C",
+      "source": "constructed clean candidate frame (938880.pdf pp. 40-42); BCC 0x7C satisfies modulo 250"
+    },
+    {
+      "source_id": "synthetic-corrupted-length-frame",
+      "origin": "synthetic",
+      "layer": "link",
+      "direction": "pc_to_cnc",
+      "time_us": 2000,
+      "hex": "10 02 02 11 20 00 FE 54 00 00 36 00 B5 00 00 00 01 00 10 03 7F",
+      "source": "constructed: declared length patched to 17 (actual body 14), BCC 0x7F recomputed for the modulo-250 hypothesis so the length is the only defect"
+    },
+    {
+      "source_id": "synthetic-invalid-escape",
+      "origin": "synthetic",
+      "layer": "link",
+      "direction": "pc_to_cnc",
+      "time_us": 3000,
+      "hex": "10 02 02 04 20 10 41 42 10 03 00",
+      "source": "constructed: lone DLE followed by 0x41 inside a frame body (invalid escape), then tail bytes retained as noise"
+    },
+    {
+      "source_id": "synthetic-truncated-frame",
+      "origin": "synthetic",
+      "layer": "link",
+      "direction": "pc_to_cnc",
+      "time_us": 4000,
+      "hex": "10 02 02 0E 20 00 FE 54 00 00 36 00 B5 00 00 00 01 00 10 03",
+      "source": "constructed: candidate frame cut off before its BCC byte; input ends incomplete"
+    }
+  ]
+}

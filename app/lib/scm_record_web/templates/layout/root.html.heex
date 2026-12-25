@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="csrf-token" content={Plug.CSRFProtection.get_csrf_token()} />
+    <title>SCM Record 132 TV — offline replay observer</title>
+    <link rel="stylesheet" href="/assets/app.css" />
+    <script defer src="/assets/vendor/phoenix/phoenix.js"></script>
+    <script defer src="/assets/vendor/live_view/phoenix_live_view.js"></script>
+    <script>
+      document.addEventListener("DOMContentLoaded", () => {
+        const meta = document.querySelector("meta[name='csrf-token']")
+        const csrf = meta ? meta.getAttribute("content") : ""
+        const liveSocket = new LiveView.LiveSocket("/live", Phoenix.Socket, {
+          params: { _csrf_token: csrf }
+        })
+        liveSocket.connect()
+        window.liveSocket = liveSocket
+      })
+    </script>
+  </head>
+  <body>
+    <main class="page">
+      <%= @inner_content %>
+    </main>
+  </body>
+</html>

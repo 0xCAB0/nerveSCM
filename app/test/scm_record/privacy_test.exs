@@ -61,8 +61,20 @@ defmodule ScmRecord.PrivacyTest do
     assert String.contains?(doc["scope"], "No link frame")
   end
 
-  test "the application has zero dependencies" do
-    assert ScmRecord.MixProject.project()[:deps] == []
+  test "dependencies are limited to the local web viewer and contain no transport packages" do
+    deps = ScmRecord.MixProject.project()[:deps]
+    names = Enum.map(deps, fn dep -> elem(dep, 0) end) |> Enum.sort()
+
+    # Sprint 2 (README phase 2, reviewed): exactly the local offline viewer
+    # stack. No database, no asset pipeline, no serial/UART/Nerves packages.
+    assert names == [:bandit, :jason, :lazy_html, :phoenix, :phoenix_live_view]
+
+    for name <- names do
+      refute name |> to_string() |> String.contains?("uart")
+      refute name |> to_string() |> String.contains?("serial")
+      refute name |> to_string() |> String.contains?("nerves")
+      refute name |> to_string() |> String.contains?("circuits")
+    end
   end
 
   test "library sources reference no serial, UART, socket or Nerves code" do
@@ -95,12 +107,30 @@ defmodule ScmRecord.PrivacyTest do
     end
   end
 
-  test "the running supervision tree is empty: replay only, no transports" do
-    pid = Process.whereis(ScmRecord.Supervisor)
-    assert pid != nil, "the :scm_record application should be running under mix test"
+  test "the supervision tree contains only the reviewed offline components" do
+    children = Supervisor.which_children(ScmRecord.Supervisor)
 
-    counts = Supervisor.count_children(pid)
-    assert counts.workers == 0
-    assert counts.supervisors == 0
+    declared =
+      children
+      |> Enum.flat_map(fn {_id, _pid, _type, modules} -> List.wrap(modules) end)
+      |> Enum.uniq()
+
+    # Replay-session registry + supervisor, pubsub and the local web
+    # endpoint. No transport, device, or CNC-facing process exists.
+    assert Registry in declared
+    assert ScmRecord.Observer in declared
+    assert ScmRecordWeb.Endpoint in declared
+
+    assert Enum.any?(declared, fn mod ->
+             mod |> Atom.to_string() |> String.starts_with?("Elixir.Phoenix.PubSub")
+           end)
+
+    for module <- declared do
+      text = module |> Atom.to_string() |> String.downcase()
+
+      refute String.contains?(text, "uart")
+      refute String.contains?(text, "serial")
+      refute String.contains?(text, "nerves")
+    end
   end
 end

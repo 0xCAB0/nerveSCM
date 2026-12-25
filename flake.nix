@@ -44,6 +44,14 @@
               gnumake
               cmake
               pkg-config
+              # Sprint 2 (local Phoenix LiveView viewer): the only additional
+              # Nix dependency required is a C compiler. Phoenix/LiveView and
+              # Bandit are pure Elixir fetched from Hex into app/deps (ignored
+              # by Git, locked in app/mix.lock); `lazy_html` (test-only LiveView
+              # DOM parser) builds a small NIF via elixir_make/cc_precompiler.
+              # There is deliberately no esbuild/node/tailwind: LiveView's
+              # shipped JavaScript is served directly from the Hex packages.
+              gcc
             ]);
 
             MIX_REBAR3 = "${beam.rebar3}/bin/rebar3";
