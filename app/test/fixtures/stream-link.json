@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "scope": "Constructed synthetic link-layer byte stream for offline parser tests. Not captured from any machine. The framing is the candidate structure transcribed from NUM 938880 §5.3 pp. 40-45; the embedded request fields are the documented example from 938914.pdf p. 18. The BCC byte follows the NUM-printed modulo-250 hypothesis (sum 624 -> 124); this is a constructed hypothesis test, not a validated machine rule.",
+  "records": [
+    {
+      "source_id": "synthetic-request-part-1",
+      "origin": "synthetic",
+      "layer": "link",
+      "direction": "pc_to_cnc",
+      "time_us": 1000,
+      "hex": "10 02 02 0E 20 00 FE 54 00 00",
+      "source": "constructed from the frame example on 938880.pdf pp. 40-42"
+    },
+    {
+      "source_id": "synthetic-request-part-2",
+      "origin": "synthetic",
+      "layer": "link",
+      "direction": "pc_to_cnc",
+      "time_us": 2000,
+      "hex": "36 00 B5 00 00 00 01 00 10 03 7C",
+      "source": "continuation of synthetic-request-part-1 across a record boundary"
+    },
+    {
+      "source_id": "synthetic-poll-and-controls",
+      "origin": "synthetic",
+      "layer": "link",
+      "direction": "cnc_to_pc",
+      "time_us": 3000,
+      "hex": "10 05 02 04 06 15",
+      "source": "constructed polling message DLE ENQ plus EOT, ACK and NAK control bytes (938880.pdf pp. 40-41, 45)"
+    }
+  ]
+}

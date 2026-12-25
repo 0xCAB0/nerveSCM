@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "scope": "Constructed synthetic application replay stream for offline tests. Not captured from any machine. No link frame, no device endpoint. The first record is derived from the documented example on 938914.pdf p. 18; the rest are constructed around it.",
+  "records": [
+    {
+      "source_id": "book-example-18",
+      "origin": "derived",
+      "layer": "application",
+      "direction": "unknown",
+      "time_us": null,
+      "hex": "66 00 53 00",
+      "context": {
+        "family_decimal": 181,
+        "word_order": "little",
+        "example": "Read current programme number"
+      },
+      "source": "938914.pdf p. 18"
+    },
+    {
+      "source_id": "synthetic-uncorrelated-reply",
+      "origin": "synthetic",
+      "layer": "application",
+      "direction": "unknown",
+      "time_us": null,
+      "hex": "66 00 53 00",
+      "source": "same bytes as book-example-18, deliberately without documented object context"
+    },
+    {
+      "source_id": "synthetic-gap-marker",
+      "origin": "synthetic",
+      "layer": "application",
+      "direction": "unknown",
+      "time_us": null,
+      "gap": true,
+      "source": "constructed recording-gap marker; carries no bytes"
+    },
+    {
+      "source_id": "synthetic-short-word",
+      "origin": "synthetic",
+      "layer": "application",
+      "direction": "unknown",
+      "time_us": null,
+      "hex": "66 00 53",
+      "context": {
+        "family_decimal": 181,
+        "word_order": "little",
+        "end_of_input": true
+      },
+      "source": "constructed truncation of the 938914.pdf p. 18 example"
+    }
+  ]
+}

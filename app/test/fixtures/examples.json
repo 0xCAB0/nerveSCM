@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "scope": "Synthetic application fragments and arithmetic only. Not captured. No link frame, no device endpoint.",
+  "cases": [
+    {
+      "id": "programme-83",
+      "source": "938914 pp. 11, 17–18",
+      "kind": "derived_application_reply",
+      "hex": "66 00 53 00",
+      "context": {
+        "family_decimal": 181,
+        "word_order": "little",
+        "example": "Read current programme number"
+      },
+      "expected": {
+        "answer_decimal": 102,
+        "specific_byte": 0,
+        "programme_number": 83,
+        "quality": "illustrative"
+      }
+    },
+    {
+      "id": "uncorrelated-reply",
+      "kind": "synthetic_application_reply",
+      "hex": "66 00 53 00",
+      "context": null,
+      "expected": {
+        "answer_decimal": 102,
+        "programme_number": null,
+        "quality": "unknown_context"
+      }
+    },
+    {
+      "id": "short-word",
+      "kind": "synthetic_application_reply",
+      "hex": "66 00 53",
+      "context": {
+        "family_decimal": 181,
+        "word_order": "little",
+        "end_of_input": true
+      },
+      "expected": {
+        "programme_number": null,
+        "quality": "incomplete"
+      }
+    },
+    {
+      "id": "ambiguous-small-sum",
+      "kind": "arithmetic_only",
+      "unsigned_sum": 249,
+      "expected": {
+        "modulo_250": 249,
+        "modulo_256": 249,
+        "distinguishes": false
+      }
+    },
+    {
+      "id": "distinct-residues",
+      "kind": "arithmetic_only",
+      "unsigned_sum": 261,
+      "expected": {
+        "modulo_250": 11,
+        "modulo_256": 5,
+        "distinguishes": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,267 @@
+defmodule ScmRecord.Replay do
+  @moduledoc """
+  Deterministic, file-based replay of recorded or synthetic streams.
+
+  This layer reads replay streams from files and hands their records to pure
+  decoders. It is deliberately not a transport: there is no clock, no device,
+  no port and no write path anywhere in it. Records are consumed in file
+  order; timestamps are validated for consistency and monotonicity but never
+  reordered or invented.
+
+  A stream is a JSON document of the shape proposed in FIRST-SPRINT.md:
+
+      {"schema_version": 1,
+       "records": [
+         {"source_id": "book-example-18",
+          "origin": "derived",
+          "layer": "application",
+          "direction": "unknown",
+          "time_us": null,
+          "hex": "66 00 53 00",
+          "context": {"family_decimal": 181, "word_order": "little"},
+          "source": "938914.pdf p. 18"}
+       ]}
+
+  Stream-level invariants enforced here:
+
+    * every record must be individually valid (see `ScmRecord.Replay.Record`);
+    * a stream must not mix timed and untimed records ("mixed time bases");
+    * timestamps must be non-decreasing when present;
+    * JSON must decode with the OTP stdlib `:json` module (no dependencies).
+  """
+
+  alias ScmRecord.Replay.Record
+
+  defstruct [:records, :time_base, :label]
+
+  @type t :: %__MODULE__{
+          records: [Record.t()],
+          time_base: :monotonic_us | :none,
+          label: String.t() | nil
+        }
+
+  @doc """
+  Reads and validates a replay stream from a JSON file.
+
+  Returns `{:ok, stream}` or `{:error, reason}`. Original evidence is never
+  modified; the file is only read.
+  """
+  def load_stream(path) when is_binary(path) do
+    with {:ok, body} <- read_file(path),
+         {:ok, doc} <- decode_json(body),
+         {:ok, raw_records} <- fetch_records(doc),
+         {:ok, records} <- build_records(raw_records),
+         {:ok, time_base} <- validate_time_base(records) do
+      {:ok,
+       %__MODULE__{
+         records: records,
+         time_base: time_base,
+         label: Map.get(doc, "label") || Map.get(doc, "scope")
+       }}
+    end
+  end
+
+  @doc """
+  Folds a function over the records of a stream, deterministically.
+
+  `fun` receives `(record, acc)` and returns the new accumulator. This is the
+  only "clock" replay has: file order.
+  """
+  def reduce(%__MODULE__{records: records}, fun, acc) when is_function(fun, 2) do
+    Enum.reduce(records, acc, fun)
+  end
+
+  @doc """
+  Decodes a whole stream into tagged events, keeping provenance per record.
+
+  Application-layer records are decoded with their explicit context; link
+  records are pushed through a per-direction candidate link parser; gap
+  markers surface as `{:gap, record}` so downstream state can go stale.
+  Records with an unhandled layer are surfaced, never silently dropped.
+  """
+  def decode_events(%__MODULE__{records: records}) do
+    {events, _link_states} =
+      Enum.reduce(records, {[], %{}}, fn record, {acc, link_states} ->
+        cond do
+          record.gap ->
+            {[{:gap, record} | acc], link_states}
+
+          record.layer == :application ->
+            # An absent or empty context map means "no documented object
+            # context": pass nil so the reply is honestly uncorrelated.
+            context = if record.context == %{}, do: nil, else: record.context
+
+            decoded =
+              ScmRecord.Protocol.Application.decode(
+                record.payload,
+                context,
+                provenance: record.source
+              )
+
+            {[{:application, record, decoded} | acc], link_states}
+
+          record.layer == :link ->
+            parser =
+              Map.get(link_states, record.direction) ||
+                ScmRecord.Protocol.Link.init(direction: record.direction)
+
+            {link_events, parser} = ScmRecord.Protocol.Link.push(parser, record.payload)
+            link_states = Map.put(link_states, record.direction, parser)
+
+            tagged = Enum.map(link_events, &{:link, record, &1})
+            {Enum.reverse(tagged) ++ acc, link_states}
+        end
+      end)
+
+    Enum.reverse(events)
+  end
+
+  @doc """
+  Maps decoded stream events to qualified `ScmRecord.State.Event`s.
+
+  Correlated, modelled replies become value events under a stable key.
+  An uncorrelated read-object reply cannot establish which object it
+  describes, so it is routed with key `:all` — the reducer withdraws every
+  current value from display instead of keeping a previous one as current.
+  Link events are diagnostic only and never become state.
+  """
+  def to_state_events(stream_events) do
+    Enum.flat_map(stream_events, fn
+      {:gap, record} ->
+        [
+          %ScmRecord.State.Event{
+            kind: :gap,
+            time_us: record.time_us,
+            source: record.source
+          }
+        ]
+
+      {:application, record, decoded} ->
+        state_event(record, decoded)
+
+      {:link, _record, _link_event} ->
+        []
+    end)
+  end
+
+  defp state_event(record, %ScmRecord.Protocol.Application.Decoded{} = decoded) do
+    {key, value} = observation_target(decoded)
+
+    if is_nil(key) do
+      []
+    else
+      [
+        %ScmRecord.State.Event{
+          kind: :value,
+          key: key,
+          value: value,
+          quality: decoded.quality,
+          correlation: decoded.correlation,
+          time_us: record.time_us,
+          source: decoded.provenance,
+          byte_order: decoded.byte_order,
+          assumptions: decoded.assumptions,
+          notes: Enum.map(decoded.notes, &note_text/1)
+        }
+      ]
+    end
+  end
+
+  defp observation_target(%ScmRecord.Protocol.Application.Decoded{
+         kind: {:read_object_positive, :current_programme_number},
+         values: values
+       }) do
+    {:programme_number, Map.get(values, :programme_number)}
+  end
+
+  # A generic read-object reply without object context: the object it
+  # describes is unknown, so every current value must be withdrawn.
+  defp observation_target(%ScmRecord.Protocol.Application.Decoded{
+         kind: :read_object_positive,
+         quality: :unknown_context
+       }) do
+    {:all, nil}
+  end
+
+  defp observation_target(%ScmRecord.Protocol.Application.Decoded{
+         kind: :unit_status,
+         values: values
+       }) do
+    {:unit_status, Map.get(values, :status)}
+  end
+
+  defp observation_target(_decoded), do: {nil, nil}
+
+  defp note_text(note) when is_binary(note), do: note
+  defp note_text(note) when is_tuple(note), do: inspect(note)
+
+  defp read_file(path) do
+    case File.read(path) do
+      {:ok, body} -> {:ok, body}
+      {:error, reason} -> {:error, {:unreadable_file, path, reason}}
+    end
+  end
+
+  defp decode_json(body) do
+    # Erlang/OTP 28 stdlib: raises on malformed input, returns the term.
+    {:ok, :json.decode(body)}
+  rescue
+    e -> {:error, {:invalid_json, Exception.message(e)}}
+  end
+
+  defp fetch_records(%{"schema_version" => version, "records" => raw})
+       when is_integer(version) and is_list(raw),
+       do: {:ok, raw}
+
+  defp fetch_records(_doc), do: {:error, :missing_records_envelope}
+
+  defp build_records(raw_records) do
+    raw_records
+    |> Enum.with_index()
+    |> Enum.reduce_while({:ok, []}, fn {raw, index}, {:ok, acc} ->
+      case Record.new(raw) do
+        {:ok, record} -> {:cont, {:ok, [record | acc]}}
+        {:error, reason} -> {:halt, {:error, {:invalid_record, index, reason}}}
+      end
+    end)
+    |> case do
+      {:ok, records} -> {:ok, Enum.reverse(records)}
+      error -> error
+    end
+  end
+
+  defp validate_time_base(records) do
+    timed? = &match?(%Record{time_us: t} when is_integer(t), &1)
+    timed_count = Enum.count(records, timed?)
+    untimed_count = length(records) - timed_count
+
+    cond do
+      records == [] ->
+        {:ok, :none}
+
+      timed_count > 0 and untimed_count > 0 ->
+        {:error, :mixed_time_bases}
+
+      timed_count == 0 ->
+        {:ok, :none}
+
+      true ->
+        if monotonic?(records) do
+          {:ok, :monotonic_us}
+        else
+          {:error, :non_monotonic_timestamps}
+        end
+    end
+  end
+
+  defp monotonic?([]), do: true
+  defp monotonic?([%Record{time_us: t}]), do: is_integer(t)
+
+  defp monotonic?([%Record{time_us: a}, %Record{time_us: b} = next | rest]) do
+    if is_integer(a) and is_integer(b) and b >= a do
+      monotonic?([next | rest])
+    else
+      false
+    end
+  end
+end

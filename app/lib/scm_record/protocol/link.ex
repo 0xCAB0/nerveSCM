@@ -1,0 +1,446 @@
+defmodule ScmRecord.Protocol.Link do
+  @moduledoc """
+  Bounded, incremental, candidate UNI-TELWAY link parser.
+
+  The framing followed here is the **candidate** structure printed in NUM
+  938880 §5.3 (pp. 40–45): polling messages `<DLE><ENQ><link address>`, data
+  messages `<DLE><STX> … <DLE><ETX><BCC>`, standalone `<EOT>`/`<ACK>`/`<NAK>`
+  control bytes, and doubled `<DLE>` escape pairs inside data. No captured
+  frame from this machine confirms any of it, and the RS-232 point-to-point
+  exception (938880 §2.1.3, p. 14) may make bus assumptions inapplicable.
+
+  Design rules (FIRST-SPRINT.md):
+
+    * results are identical regardless of how input is chunked;
+    * partial, malformed, unsupported and ambiguous input stays visible with
+      raw bytes and stream offsets retained;
+    * the declared message length is checked but never enforced as the frame
+      end — the close is `<DLE><ETX><BCC>`, and a disagreement between the
+      declared length and the observed body is *reported*, not repaired;
+    * both printed BCC hypotheses are always evaluated (see
+      `ScmRecord.Protocol.Link.Checksum`); passing one is a property of a
+      printed formula, not of the machine;
+    * buffering is bounded (`:max_frame_bytes`, default 512).
+
+  The parser is pure: no I/O, no timers, no transport of any kind.
+  """
+
+  alias ScmRecord.Protocol.Link.Checksum
+  alias ScmRecord.Protocol.Link.Event
+
+  @dle 0x10
+  @stx 0x02
+  @etx 0x03
+  @enq 0x05
+  @eot 0x04
+  @ack 0x06
+  @nak 0x15
+
+  @default_max_frame_bytes 512
+
+  defstruct [
+    :direction,
+    :max_frame_bytes,
+    :mode,
+    :offset,
+    :raw,
+    :start_offset,
+    :frame,
+    :noise,
+    :noise_start,
+    escape: false
+  ]
+
+  @type t :: %__MODULE__{}
+
+  @doc "Initializes a parser for one direction of one recording."
+  def init(opts \\ []) do
+    %__MODULE__{
+      direction: Keyword.get(opts, :direction, :unknown),
+      max_frame_bytes: Keyword.get(opts, :max_frame_bytes, @default_max_frame_bytes),
+      mode: :scan,
+      offset: 0,
+      raw: <<>>,
+      noise: <<>>,
+      noise_start: nil
+    }
+  end
+
+  @doc """
+  Feeds one chunk of bytes. Returns `{events, state}`; events are in stream
+  order and chunking-invariant.
+  """
+  def push(%__MODULE__{} = state, chunk) when is_binary(chunk) do
+    {acc, final} =
+      for(<<b <- chunk>>, reduce: {[], state}) do
+        {acc, st} ->
+          {events, st2} = consume_byte(st, b)
+          {events ++ acc, st2}
+      end
+
+    {Enum.reverse(acc), final}
+  end
+
+  def push(_state, _chunk), do: raise(ArgumentError, "push/2 expects a binary chunk")
+
+  @doc """
+  Ends the input. Any buffered partial structure is surfaced as an
+  `:incomplete` event with its raw bytes and offsets — never repaired, never
+  zero-padded.
+  """
+  def finalize(%__MODULE__{} = state) do
+    {noise_events, state} = take_noise(state)
+
+    events =
+      case state.mode do
+        :scan ->
+          noise_events
+
+        mode ->
+          event = %Event{
+            kind: :incomplete,
+            status: {:input_ended_in, mode},
+            raw: state.raw,
+            offset_start: state.start_offset,
+            offset_end: state.offset,
+            direction: state.direction,
+            frame: partial_frame(state),
+            detail: [:awaiting_more_input]
+          }
+
+          noise_events ++ [event]
+      end
+
+    {events,
+     %{state | mode: :scan, raw: <<>>, frame: nil, escape: false, noise: <<>>, noise_start: nil}}
+  end
+
+  @doc """
+  Aggregate verdicts over a run of events: how many complete frames there
+  are, how many pass each printed BCC hypothesis, and how many frames the
+  two hypotheses actually distinguish. Diagnostic only — this summary never
+  feeds production decisions by itself.
+  """
+  def summarize(events) do
+    frames = Enum.filter(events, &match?(%Event{kind: :frame}, &1))
+
+    %{
+      events: length(events),
+      polls: count_kind(events, :poll),
+      controls: count_kind(events, :control),
+      frames: length(frames),
+      complete: count(events, :frame, :complete),
+      length_mismatch: count(events, :frame, :length_mismatch),
+      malformed: count_kind(events, :malformed),
+      incomplete: count_kind(events, :incomplete),
+      noise: count_kind(events, :noise),
+      bcc_pass_mod_250: Enum.count(frames, & &1.bcc.pass_mod_250),
+      bcc_pass_mod_256: Enum.count(frames, & &1.bcc.pass_mod_256),
+      bcc_pass_both: Enum.count(frames, &(&1.bcc.pass_mod_250 and &1.bcc.pass_mod_256)),
+      bcc_pass_neither: Enum.count(frames, &(!&1.bcc.pass_mod_250 and !&1.bcc.pass_mod_256)),
+      bcc_distinguishing: Enum.count(frames, & &1.bcc.distinguishes)
+    }
+  end
+
+  defp count_kind(events, kind), do: Enum.count(events, &match?(%Event{kind: ^kind}, &1))
+
+  defp count(events, kind, status),
+    do: Enum.count(events, &match?(%Event{kind: ^kind, status: ^status}, &1))
+
+  # -- byte consumer ---------------------------------------------------------
+
+  defp consume_byte(%__MODULE__{mode: :scan} = state, b) do
+    cond do
+      b == @dle ->
+        {noise_events, state} = take_noise(state)
+
+        state = %{
+          state
+          | mode: :dle_hold,
+            raw: <<@dle>>,
+            start_offset: state.offset,
+            offset: state.offset + 1
+        }
+
+        {noise_events, state}
+
+      b in [@eot, @ack, @nak] ->
+        {noise_events, state} = take_noise(state)
+
+        event = %Event{
+          kind: :control,
+          status: :complete,
+          raw: <<b>>,
+          offset_start: state.offset,
+          offset_end: state.offset + 1,
+          direction: state.direction,
+          control: control_name(b)
+        }
+
+        {noise_events ++ [event], %{state | offset: state.offset + 1}}
+
+      true ->
+        noise_start = state.noise_start || state.offset
+
+        {[],
+         %{
+           state
+           | noise: state.noise <> <<b>>,
+             noise_start: noise_start,
+             offset: state.offset + 1
+         }}
+    end
+  end
+
+  defp consume_byte(%__MODULE__{mode: :dle_hold} = state, b) do
+    state = %{state | raw: state.raw <> <<b>>, offset: state.offset + 1}
+
+    cond do
+      b == @stx ->
+        {[],
+         %{
+           state
+           | mode: :frame_addr,
+             frame: %{link_address: nil, length_declared: nil, body: <<>>, body_count: 0}
+         }}
+
+      b == @enq ->
+        {[], %{state | mode: :poll_addr}}
+
+      true ->
+        {malformed(state, {:unexpected_byte_after_dle, b}), resync(state)}
+    end
+  end
+
+  defp consume_byte(%__MODULE__{mode: :poll_addr} = state, b) do
+    state = %{state | raw: state.raw <> <<b>>, offset: state.offset + 1}
+
+    event = %Event{
+      kind: :poll,
+      status: :complete,
+      raw: state.raw,
+      offset_start: state.start_offset,
+      offset_end: state.offset,
+      direction: state.direction,
+      poll: %{link_address: b}
+    }
+
+    {[event], resync(state)}
+  end
+
+  defp consume_byte(%__MODULE__{mode: :frame_addr} = state, b) do
+    state = %{state | raw: state.raw <> <<b>>, offset: state.offset + 1}
+
+    case bound(state) do
+      :ok ->
+        {[], %{state | mode: :frame_len, frame: %{state.frame | link_address: b}}}
+
+      {:oversized, ev} ->
+        {ev, resync(state)}
+    end
+  end
+
+  defp consume_byte(%__MODULE__{mode: :frame_len} = state, b) do
+    state = %{state | raw: state.raw <> <<b>>, offset: state.offset + 1}
+
+    case bound(state) do
+      :ok ->
+        frame = %{state.frame | length_declared: b}
+        {[], %{state | mode: :frame_body, frame: frame, escape: false}}
+
+      {:oversized, ev} ->
+        {ev, resync(state)}
+    end
+  end
+
+  defp consume_byte(%__MODULE__{mode: :frame_body, escape: true} = state, b) do
+    state = %{state | raw: state.raw <> <<b>>, offset: state.offset + 1}
+
+    cond do
+      b == @dle ->
+        # Doubled <DLE>: one data byte on the wire counted twice by the BCC
+        # sum, as both printed references describe (938880 p. 40 remark).
+        frame = %{
+          state.frame
+          | body: state.frame.body <> <<@dle>>,
+            body_count: state.frame.body_count + 1
+        }
+
+        case bound(state) do
+          :ok -> {[], %{state | frame: frame, escape: false}}
+          {:oversized, ev} -> {ev, resync(state)}
+        end
+
+      b == @etx ->
+        case bound(state) do
+          :ok -> {[], %{state | mode: :frame_bcc, escape: false}}
+          {:oversized, ev} -> {ev, resync(state)}
+        end
+
+      true ->
+        {malformed(state, {:invalid_escape_sequence, b}), resync(state)}
+    end
+  end
+
+  defp consume_byte(%__MODULE__{mode: :frame_body} = state, b) do
+    state = %{state | raw: state.raw <> <<b>>, offset: state.offset + 1}
+
+    cond do
+      b == @dle ->
+        case bound(state) do
+          :ok -> {[], %{state | escape: true}}
+          {:oversized, ev} -> {ev, resync(state)}
+        end
+
+      true ->
+        frame = %{
+          state.frame
+          | body: state.frame.body <> <<b>>,
+            body_count: state.frame.body_count + 1
+        }
+
+        case bound(state) do
+          :ok -> {[], %{state | frame: frame}}
+          {:oversized, ev} -> {ev, resync(state)}
+        end
+    end
+  end
+
+  defp consume_byte(%__MODULE__{mode: :frame_bcc} = state, b) do
+    raw = state.raw <> <<b>>
+    state = %{state | raw: raw, offset: state.offset + 1}
+
+    # Both printed rules sum "all the bytes between <DLE> and the last data
+    # byte inclusive", counting the second <DLE> of escape pairs: on the wire
+    # that is everything from the <STX> up to the last data byte.
+    summed = :binary.part(raw, 1, byte_size(raw) - 4)
+    bcc = Checksum.verdict(b, summed)
+
+    length_ok = state.frame.body_count == state.frame.length_declared
+
+    event = %Event{
+      kind: :frame,
+      status: (length_ok && :complete) || :length_mismatch,
+      raw: raw,
+      offset_start: state.start_offset,
+      offset_end: state.offset,
+      direction: state.direction,
+      frame: Map.merge(state.frame, %{header: split_header(state.frame.body)}),
+      bcc: bcc,
+      detail: frame_detail(state.frame, length_ok)
+    }
+
+    {[event], resync(state)}
+  end
+
+  defp split_header(body) when byte_size(body) >= 6 do
+    <<type, distant::binary-size(5), tpdu::binary>> = body
+    <<network, station, port, module, channel>> = distant
+
+    %{
+      address_type: type,
+      distant_address: %{
+        network: network,
+        station: station,
+        port: port,
+        module: module,
+        channel: channel
+      },
+      tpdu: tpdu
+    }
+  end
+
+  defp split_header(body) do
+    %{address_type: nil, distant_address: nil, tpdu: nil, undersized_body: byte_size(body)}
+  end
+
+  defp frame_detail(frame, length_ok) do
+    detail =
+      if length_ok,
+        do: [],
+        else: [
+          {:declared_length, frame.length_declared},
+          {:observed_body_bytes, frame.body_count}
+        ]
+
+    if frame.length_declared != nil and frame.length_declared < 6 do
+      [{:declared_length_below_header, frame.length_declared} | detail]
+    else
+      detail
+    end
+  end
+
+  defp partial_frame(%__MODULE__{frame: nil}), do: nil
+
+  defp partial_frame(%__MODULE__{frame: frame}) do
+    Map.merge(frame, %{header: split_header(frame.body)})
+  end
+
+  # Buffering is bounded: a frame whose raw length grows beyond the bound is
+  # surfaced as malformed with the raw bytes retained up to the bound, and
+  # the parser resynchronizes by scanning (the remainder stays visible as
+  # noise). The exact-bound case is allowed so a legitimate frame of exactly
+  # `max_frame_bytes` bytes is not rejected.
+  defp bound(state) do
+    if byte_size(state.raw) > state.max_frame_bytes do
+      ev = %Event{
+        kind: :malformed,
+        status: :oversized,
+        raw: state.raw,
+        offset_start: state.start_offset,
+        offset_end: state.offset,
+        direction: state.direction,
+        frame: partial_frame(state),
+        detail: [{:max_frame_bytes, state.max_frame_bytes}, :raw_retained_up_to_bound]
+      }
+
+      {:oversized, [ev]}
+    else
+      :ok
+    end
+  end
+
+  defp malformed(state, reason) do
+    [
+      %Event{
+        kind: :malformed,
+        status: elem(reason, 0),
+        raw: state.raw,
+        offset_start: state.start_offset,
+        offset_end: state.offset,
+        direction: state.direction,
+        frame: partial_frame(state),
+        detail: [reason]
+      }
+    ]
+  end
+
+  defp resync(state) do
+    %{state | mode: :scan, raw: <<>>, frame: nil, escape: false}
+  end
+
+  # Noise (bytes outside any recognized structure) accumulates until the
+  # next recognized delimiter or the end of input, so event boundaries
+  # depend on content, never on chunk boundaries.
+  defp take_noise(%__MODULE__{noise: <<>>} = state) do
+    {[], %{state | noise_start: nil}}
+  end
+
+  defp take_noise(%__MODULE__{} = state) do
+    event = %Event{
+      kind: :noise,
+      status: :unclassified,
+      raw: state.noise,
+      offset_start: state.noise_start,
+      offset_end: state.noise_start + byte_size(state.noise),
+      direction: state.direction,
+      detail: [:bytes_outside_any_recognized_structure]
+    }
+
+    {[event], %{state | noise: <<>>, noise_start: nil}}
+  end
+
+  defp control_name(@eot), do: :eot
+  defp control_name(@ack), do: :ack
+  defp control_name(@nak), do: :nak
+end
