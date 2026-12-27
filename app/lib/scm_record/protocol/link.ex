@@ -20,7 +20,11 @@ defmodule ScmRecord.Protocol.Link do
     * both printed BCC hypotheses are always evaluated (see
       `ScmRecord.Protocol.Link.Checksum`); passing one is a property of a
       printed formula, not of the machine;
-    * buffering is bounded (`:max_frame_bytes`, default 512).
+    * buffering is bounded in every mode: a frame (including its closing
+      `<BCC>` byte) may not exceed `:max_frame_bytes` (default 512), and an
+      unclassified noise run is flushed deterministically every
+      `:max_noise_bytes` bytes (default 1024) so it cannot grow without
+      bound. Flush boundaries depend on content, never on chunk boundaries.
 
   The parser is pure: no I/O, no timers, no transport of any kind.
   """
@@ -37,10 +41,12 @@ defmodule ScmRecord.Protocol.Link do
   @nak 0x15
 
   @default_max_frame_bytes 512
+  @default_max_noise_bytes 1024
 
   defstruct [
     :direction,
     :max_frame_bytes,
+    :max_noise_bytes,
     :mode,
     :offset,
     :raw,
@@ -58,6 +64,7 @@ defmodule ScmRecord.Protocol.Link do
     %__MODULE__{
       direction: Keyword.get(opts, :direction, :unknown),
       max_frame_bytes: Keyword.get(opts, :max_frame_bytes, @default_max_frame_bytes),
+      max_noise_bytes: Keyword.get(opts, :max_noise_bytes, @default_max_noise_bytes),
       mode: :scan,
       offset: 0,
       raw: <<>>,
@@ -75,7 +82,10 @@ defmodule ScmRecord.Protocol.Link do
       for(<<b <- chunk>>, reduce: {[], state}) do
         {acc, st} ->
           {events, st2} = consume_byte(st, b)
-          {events ++ acc, st2}
+          # A single byte can emit several events (e.g. a noise flush
+          # followed by a control byte). Reverse only the new events before
+          # prepending, so the accumulator stays in exact stream order.
+          {Enum.reverse(events) ++ acc, st2}
       end
 
     {Enum.reverse(acc), final}
@@ -209,13 +219,21 @@ defmodule ScmRecord.Protocol.Link do
       true ->
         noise_start = state.noise_start || state.offset
 
-        {[],
-         %{
-           state
-           | noise: state.noise <> <<b>>,
-             noise_start: noise_start,
-             offset: state.offset + 1
-         }}
+        state = %{
+          state
+          | noise: state.noise <> <<b>>,
+            noise_start: noise_start,
+            offset: state.offset + 1
+        }
+
+        # Bounded noise: flush deterministically at the configured bound so
+        # an unclassified run can never grow without limit. The flush point
+        # depends on the byte count, never on chunk boundaries.
+        if byte_size(state.noise) >= state.max_noise_bytes do
+          take_noise(state, [:noise_bound_flush, {:max_noise_bytes, state.max_noise_bytes}])
+        else
+          {[], state}
+        end
     end
   end
 
@@ -337,27 +355,36 @@ defmodule ScmRecord.Protocol.Link do
     raw = state.raw <> <<b>>
     state = %{state | raw: raw, offset: state.offset + 1}
 
-    # Both printed rules sum "all the bytes between <DLE> and the last data
-    # byte inclusive", counting the second <DLE> of escape pairs: on the wire
-    # that is everything from the <STX> up to the last data byte.
-    summed = :binary.part(raw, 1, byte_size(raw) - 4)
-    bcc = Checksum.verdict(b, summed)
+    # The closing BCC byte counts against the same bound as every other
+    # byte: a frame whose total raw size exceeds the bound is oversized,
+    # even when only the final byte crossed it.
+    case bound(state) do
+      {:oversized, ev} ->
+        {ev, resync(state)}
 
-    length_ok = state.frame.body_count == state.frame.length_declared
+      :ok ->
+        # Both printed rules sum "all the bytes between <DLE> and the last data
+        # byte inclusive", counting the second <DLE> of escape pairs: on the wire
+        # that is everything from the <STX> up to the last data byte.
+        summed = :binary.part(raw, 1, byte_size(raw) - 4)
+        bcc = Checksum.verdict(b, summed)
 
-    event = %Event{
-      kind: :frame,
-      status: (length_ok && :complete) || :length_mismatch,
-      raw: raw,
-      offset_start: state.start_offset,
-      offset_end: state.offset,
-      direction: state.direction,
-      frame: Map.merge(state.frame, %{header: split_header(state.frame.body)}),
-      bcc: bcc,
-      detail: frame_detail(state.frame, length_ok)
-    }
+        length_ok = state.frame.body_count == state.frame.length_declared
 
-    {[event], resync(state)}
+        event = %Event{
+          kind: :frame,
+          status: (length_ok && :complete) || :length_mismatch,
+          raw: raw,
+          offset_start: state.start_offset,
+          offset_end: state.offset,
+          direction: state.direction,
+          frame: Map.merge(state.frame, %{header: split_header(state.frame.body)}),
+          bcc: bcc,
+          detail: frame_detail(state.frame, length_ok)
+        }
+
+        {[event], resync(state)}
+    end
   end
 
   defp split_header(body) when byte_size(body) >= 6 do
@@ -469,13 +496,15 @@ defmodule ScmRecord.Protocol.Link do
   end
 
   # Noise (bytes outside any recognized structure) accumulates until the
-  # next recognized delimiter or the end of input, so event boundaries
-  # depend on content, never on chunk boundaries.
-  defp take_noise(%__MODULE__{noise: <<>>} = state) do
+  # next recognized delimiter, the configured noise bound, or the end of
+  # input, so event boundaries depend on content, never on chunk boundaries.
+  defp take_noise(state, extra_detail \\ [])
+
+  defp take_noise(%__MODULE__{noise: <<>>} = state, _extra_detail) do
     {[], %{state | noise_start: nil}}
   end
 
-  defp take_noise(%__MODULE__{} = state) do
+  defp take_noise(%__MODULE__{} = state, extra_detail) do
     event = %Event{
       kind: :noise,
       status: :unclassified,
@@ -483,7 +512,7 @@ defmodule ScmRecord.Protocol.Link do
       offset_start: state.noise_start,
       offset_end: state.noise_start + byte_size(state.noise),
       direction: state.direction,
-      detail: [:bytes_outside_any_recognized_structure]
+      detail: [:bytes_outside_any_recognized_structure] ++ extra_detail
     }
 
     {[event], %{state | noise: <<>>, noise_start: nil}}

@@ -87,11 +87,13 @@ defmodule ScmRecord.LinkTest do
   end
 
   test "chunking invariance: identical events for every split of the same stream" do
+    # Noise immediately followed by a control byte: one input byte must
+    # emit the noise flush *before* the control event (R3).
     stream =
       build_frame() <>
         <<0x10, 0x05, 0x02, 0x04, 0x06, 0x15>> <>
         build_frame(0x05, <<0x22, 0x00, 0xFE, 0x05, 0xFE, 0x66>>, 256) <>
-        <<0xEE>>
+        <<0xAA, 0x06, 0xEE>>
 
     reference = events_of([stream])
 
@@ -181,7 +183,10 @@ defmodule ScmRecord.LinkTest do
     big_body = :binary.copy(<<0x61>>, 40)
     big_frame = build_frame(0x02, big_body, 250)
 
-    events = events_of([big_frame <> build_frame()], max_frame_bytes: 20)
+    # The recovery frame must fit the bound *including* its BCC byte (R3):
+    # a 6-byte body gives a 13-byte total frame, under the 20-byte bound.
+    small_frame = build_frame(0x02, <<0x20, 0x00, 0xFE, 0x54, 0x00, 0x00>>, 250)
+    events = events_of([big_frame <> small_frame], max_frame_bytes: 20)
 
     oversized = hd(events)
     assert oversized.kind == :malformed
@@ -347,5 +352,104 @@ defmodule ScmRecord.LinkTest do
     [poll, control] = events_of([<<0x10, 0x05, 0x02, 0x04>>])
     refute Link.frame_trusted?(poll)
     refute Link.frame_trusted?(control)
+  end
+
+  # -- R3 regressions: emission order, coverage and bounded buffering --------
+
+  test "R3: noise flushed by a control byte is emitted in stream order" do
+    # One input byte (ACK) emits two events: the pending noise flush, then
+    # the control byte. They must come out in capture order, not reversed.
+    stream = <<0xAA, 0x06>>
+
+    for chunks <- [[stream], [<<0xAA>>, <<0x06>>], [<<0xAA, 0x06>>]] do
+      assert [noise, ack] = events_of(chunks)
+      assert noise.kind == :noise
+      assert noise.raw == <<0xAA>>
+      assert {noise.offset_start, noise.offset_end} == {0, 1}
+      assert ack.kind == :control
+      assert ack.control == :ack
+      assert {ack.offset_start, ack.offset_end} == {1, 2}
+    end
+
+    # Also when several noise bytes precede the control byte mid-chunk.
+    assert [noise, ack, tail] = events_of([<<0xAA, 0xBB, 0x06, 0xEE>>])
+    assert noise.raw == <<0xAA, 0xBB>>
+    assert {noise.offset_start, noise.offset_end} == {0, 2}
+    assert {ack.offset_start, ack.offset_end} == {2, 3}
+    assert tail.kind == :noise
+    assert {tail.offset_start, tail.offset_end} == {3, 4}
+  end
+
+  test "R3: events have ascending non-overlapping offsets and reconstruct the stream" do
+    bad_body = <<0x20, @dle, 0x41, 0x42>>
+    bad = <<@dle, @stx, 0x02, byte_size(bad_body), bad_body::binary, @dle, @etx, 0x00>>
+    frame = build_frame()
+    <<partial::binary-size(byte_size(frame) - 4), _rest::binary>> = frame
+
+    stream =
+      <<0xAA>> <> bad <> frame <> <<0x10, 0x05, 0x02, 0x04, 0x06, 0x15>> <> partial
+
+    events = events_of([stream])
+
+    # Every supplied byte is covered exactly once, in order, with no gap
+    # and no overlap — including malformed, noise and incomplete events.
+    assert Enum.map(events, & &1.raw) |> IO.iodata_to_binary() == stream
+
+    {starts, ends} =
+      events
+      |> Enum.map(fn e -> {e.offset_start, e.offset_end} end)
+      |> Enum.unzip()
+
+    assert hd(starts) == 0
+    assert List.last(ends) == byte_size(stream)
+
+    assert Enum.zip(ends, tl(starts))
+           |> Enum.all?(fn {prev_end, next_start} -> prev_end == next_start end)
+
+    assert Enum.all?(events, fn e -> e.offset_end - e.offset_start == byte_size(e.raw) end)
+  end
+
+  test "R3: long unclassified runs are bounded and flush deterministically" do
+    run = :binary.copy(<<0xEE>>, 100)
+
+    events = events_of([run], max_noise_bytes: 8)
+
+    # 12 bound flushes of exactly 8 bytes plus a 4-byte remainder at finalize.
+    assert length(events) == 13
+    assert Enum.all?(events, &(&1.kind == :noise and &1.status == :unclassified))
+    assert Enum.map(events, &byte_size(&1.raw)) == List.duplicate(8, 12) ++ [4]
+    assert Enum.all?(Enum.take(events, 12), &(:noise_bound_flush in &1.detail))
+    refute :noise_bound_flush in List.last(events).detail
+
+    # Offsets still reconstruct the run exactly.
+    assert Enum.map(events, & &1.raw) |> IO.iodata_to_binary() == run
+
+    # Chunking never changes the flush boundaries.
+    single_bytes = run |> :binary.bin_to_list() |> Enum.map(fn b -> <<b>> end)
+    assert events_of(single_bytes, max_noise_bytes: 8) == events
+
+    for i <- 0..byte_size(run)//1 do
+      <<a::binary-size(i), b::binary>> = run
+      assert events_of([a, b], max_noise_bytes: 8) == events, "split at byte #{i} diverged"
+    end
+  end
+
+  test "R3: the closing BCC byte obeys the configured frame bound" do
+    frame = build_frame()
+
+    # Bound one byte below the total frame size: everything up to <DLE><ETX>
+    # fits, and the final BCC byte crosses the bound. The frame must be
+    # surfaced as oversized, never completed past the bound.
+    [oversized] = events_of([frame], max_frame_bytes: byte_size(frame) - 1)
+    assert oversized.kind == :malformed
+    assert oversized.status == :oversized
+    assert oversized.raw == frame
+    assert {:max_frame_bytes, byte_size(frame) - 1} in oversized.detail
+
+    # The exact-bound case (total size including BCC equals the bound) still
+    # completes: a legitimate frame of exactly max_frame_bytes is accepted.
+    [complete] = events_of([frame], max_frame_bytes: byte_size(frame))
+    assert complete.kind == :frame
+    assert complete.status == :complete
   end
 end
