@@ -526,4 +526,201 @@ defmodule ScmRecord.ReplayTest do
       assert frame_event.bcc.pass_mod_250
     end
   end
+
+  describe "R4 strict import contract (temporary files)" do
+    setup do
+      dir = Path.join(System.tmp_dir!(), "scm-record-test-#{System.unique_integer()}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      %{dir: dir}
+    end
+
+    defp r4_write(dir, doc) do
+      path = Path.join(dir, "r4-#{System.unique_integer([:positive])}.json")
+      File.write!(path, TmpJson.encode(doc))
+      path
+    end
+
+    defp r4_record(fields \\ %{}) do
+      Map.merge(
+        %{
+          "source_id" => "rec-1",
+          "origin" => "synthetic",
+          "layer" => "application",
+          "direction" => "unknown",
+          "hex" => "66 00 53 00"
+        },
+        Map.new(fields)
+      )
+    end
+
+    defp r4_stream(records, extra \\ %{}) do
+      Map.merge(%{"schema_version" => 1, "records" => records}, Map.new(extra))
+    end
+
+    test "a non-map record is rejected with an actionable error, not a crash", %{dir: dir} do
+      path = r4_write(dir, r4_stream(["not a map"]))
+      assert {:error, {:invalid_record, 0, :record_must_be_a_map}} = Replay.load_stream(path)
+    end
+
+    test "a non-map document is rejected", %{dir: dir} do
+      path = Path.join(dir, "list.json")
+      File.write!(path, "[1, 2, 3]")
+      assert {:error, :missing_records_envelope} = Replay.load_stream(path)
+    end
+
+    test "only schema version 1 is accepted", %{dir: dir} do
+      path = r4_write(dir, %{"schema_version" => 2, "records" => []})
+      assert {:error, {:unsupported_schema_version, 2}} = Replay.load_stream(path)
+
+      path = r4_write(dir, %{"schema_version" => "1", "records" => []})
+      assert {:error, {:unsupported_schema_version, "1"}} = Replay.load_stream(path)
+
+      path = r4_write(dir, %{"records" => []})
+      assert {:error, :missing_records_envelope} = Replay.load_stream(path)
+    end
+
+    test "duplicate source ids are rejected", %{dir: dir} do
+      path = r4_write(dir, r4_stream([r4_record(), r4_record(%{"hex" => "66 00"})]))
+      assert {:error, {:duplicate_source_id, "rec-1"}} = Replay.load_stream(path)
+    end
+
+    test "a gap marker carrying payload is rejected, never silently ignored", %{dir: dir} do
+      path = r4_write(dir, r4_stream([r4_record(%{"gap" => true, "hex" => "66 00"})]))
+
+      assert {:error, {:invalid_record, 0, :gap_marker_carries_payload}} =
+               Replay.load_stream(path)
+    end
+
+    test "a non-boolean gap flag is rejected", %{dir: dir} do
+      path = r4_write(dir, r4_stream([r4_record(%{"gap" => "yes"})]))
+      assert {:error, {:invalid_record, 0, {:invalid_gap, "yes"}}} = Replay.load_stream(path)
+    end
+
+    test "oversized files are rejected before loading", %{dir: dir} do
+      path = Path.join(dir, "big.json")
+      File.write!(path, :binary.copy(<<?x>>, Replay.max_stream_bytes() + 1))
+
+      assert {:error, {:oversized_stream, size, max}} = Replay.load_stream(path)
+      assert size == Replay.max_stream_bytes() + 1
+      assert max == Replay.max_stream_bytes()
+    end
+
+    test "record counts are bounded", %{dir: dir} do
+      records =
+        for i <- 1..(Replay.max_records() + 1) do
+          r4_record(%{"source_id" => "rec-#{i}"})
+        end
+
+      path = r4_write(dir, r4_stream(records))
+
+      assert {:error, {:too_many_records, n, max}} = Replay.load_stream(path)
+      assert n == Replay.max_records() + 1
+      assert max == Replay.max_records()
+    end
+
+    test "hex payload bounds are enforced before conversion; leading zeros survive" do
+      # 100_000 hex digits would be a 50_000-byte payload: rejected on the
+      # digit count, before any integer conversion happens.
+      huge = String.duplicate("ab", 50_000)
+      assert {:error, {:oversized_payload, 50_000, 512}} = Record.hex_to_bytes(huge)
+
+      assert {:ok, <<0x00, 0x01, 0x00, 0xFF>>} = Record.hex_to_bytes("00 01 00 ff")
+    end
+
+    test "invalid provenance and session metadata are rejected", %{dir: dir} do
+      path = r4_write(dir, r4_stream([r4_record(%{"source" => 5})]))
+      assert {:error, {:invalid_record, 0, {:invalid_source, 5}}} = Replay.load_stream(path)
+
+      path = r4_write(dir, r4_stream([r4_record()], %{"session" => 5}))
+      assert {:error, {:invalid_session, 5}} = Replay.load_stream(path)
+
+      path = r4_write(dir, r4_stream([r4_record()], %{"label" => 5}))
+      assert {:error, {:invalid_label, 5}} = Replay.load_stream(path)
+    end
+
+    test "recorded streams require a capture session identity", %{dir: dir} do
+      recorded =
+        r4_record(%{
+          "origin" => "recorded",
+          "source" => "capture-001 raw offset 0",
+          "direction" => "unknown"
+        })
+
+      path = r4_write(dir, r4_stream([recorded]))
+      assert {:error, :recorded_stream_requires_session} = Replay.load_stream(path)
+
+      path = r4_write(dir, r4_stream([recorded], %{"session" => "capture-001"}))
+      assert {:ok, stream} = Replay.load_stream(path)
+      assert stream.session_id == "capture-001"
+    end
+
+    test "recorded records require provenance and measured/inferred bases", %{dir: dir} do
+      base = %{
+        "origin" => "recorded",
+        "direction" => "pc_to_cnc",
+        "time_us" => 1000
+      }
+
+      # Missing provenance.
+      path = r4_write(dir, r4_stream([r4_record(base)], %{"session" => "capture-001"}))
+
+      assert {:error, {:invalid_record, 0, :recorded_record_requires_source}} =
+               Replay.load_stream(path)
+
+      with_source = Map.put(base, "source", "capture-001 raw offset 0")
+
+      # Known direction without a basis.
+      path = r4_write(dir, r4_stream([r4_record(with_source)], %{"session" => "capture-001"}))
+
+      assert {:error, {:invalid_record, 0, {:missing_direction_basis, :pc_to_cnc}}} =
+               Replay.load_stream(path)
+
+      # Timestamp without a basis.
+      path =
+        r4_write(
+          dir,
+          r4_stream(
+            [r4_record(Map.put(with_source, "direction_basis", "measured"))],
+            %{"session" => "capture-001"}
+          )
+        )
+
+      assert {:error, {:invalid_record, 0, :missing_time_basis}} = Replay.load_stream(path)
+
+      # Unknown direction/time need no basis: they stay honestly unknown.
+      unknown =
+        with_source
+        |> Map.put("direction", "unknown")
+        |> Map.delete("time_us")
+
+      path = r4_write(dir, r4_stream([r4_record(unknown)], %{"session" => "capture-001"}))
+      assert {:ok, stream} = Replay.load_stream(path)
+      assert hd(stream.records).direction == :unknown
+      assert hd(stream.records).time_us == nil
+
+      # Fully declared recorded record loads with its bases preserved.
+      complete =
+        with_source
+        |> Map.put("direction_basis", "measured")
+        |> Map.put("time_basis", "inferred")
+
+      path = r4_write(dir, r4_stream([r4_record(complete)], %{"session" => "capture-001"}))
+      assert {:ok, stream} = Replay.load_stream(path)
+      record = hd(stream.records)
+      assert record.origin == :recorded
+      assert record.direction_basis == :measured
+      assert record.time_basis == :inferred
+    end
+
+    test "loading never modifies the original file", %{dir: dir} do
+      path = r4_write(dir, r4_stream([r4_record()], %{"session" => "immutable-check"}))
+      before = :crypto.hash(:sha256, File.read!(path))
+
+      assert {:ok, _stream} = Replay.load_stream(path)
+      assert {:ok, _stream} = Replay.load_stream(path)
+
+      assert :crypto.hash(:sha256, File.read!(path)) == before
+    end
+  end
 end

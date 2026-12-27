@@ -22,15 +22,35 @@ defmodule ScmRecord.Replay do
           "source": "938914.pdf p. 18"}
        ]}
 
-  Stream-level invariants enforced here:
+  Stream-level invariants enforced here (the strict import contract, R4):
 
-    * every record must be individually valid (see `ScmRecord.Replay.Record`);
+    * the file must not exceed `max_stream_bytes/0` (checked before reading);
+    * the envelope must declare exactly `schema_version: 1`;
+    * at most `max_records/0` records, each individually valid
+      (see `ScmRecord.Replay.Record`), with unique `source_id`s;
+    * a stream containing `:recorded` records must carry a non-empty
+      `session` identity (the capture session);
     * a stream must not mix timed and untimed records ("mixed time bases");
     * timestamps must be non-decreasing when present;
     * JSON must decode with the OTP stdlib `:json` module (no dependencies).
+
+  This is an intentionally limited small-capture importer: the bounds are
+  explicit, and rejected inputs return actionable `{:error, reason}` tuples
+  instead of crashing a replay process. The original file is only read,
+  never modified.
   """
 
   alias ScmRecord.Replay.Record
+
+  # Intentionally limited small-capture importer bounds (R4). Larger
+  # captures need a streaming importer with measured justification.
+  @max_stream_bytes 4_194_304
+  @max_records 10_000
+  @schema_version 1
+
+  def max_stream_bytes, do: @max_stream_bytes
+  def max_records, do: @max_records
+  def schema_version, do: @schema_version
 
   defstruct [:records, :time_base, :label, :session_id]
 
@@ -51,26 +71,56 @@ defmodule ScmRecord.Replay do
     with {:ok, body} <- read_file(path),
          {:ok, doc} <- decode_json(body),
          {:ok, raw_records} <- fetch_records(doc),
+         {:ok, session_id} <- fetch_session(doc),
+         {:ok, label} <- fetch_label(doc),
          {:ok, records} <- build_records(raw_records),
+         :ok <- check_unique_source_ids(records),
+         :ok <- check_recorded_session(records, session_id),
          {:ok, time_base} <- validate_time_base(records) do
       {:ok,
        %__MODULE__{
          records: records,
          time_base: time_base,
-         label: Map.get(doc, "label") || Map.get(doc, "scope"),
+         label: label,
          # Optional identity of the communication session this stream
-         # records. Used to scope invalidation: an event whose affected
-         # object is unknown may only withdraw observations dependent on the
-         # same session.
-         session_id: session_id(doc)
+         # records (required for recorded data). Used to scope invalidation:
+         # an event whose affected object is unknown may only withdraw
+         # observations dependent on the same session.
+         session_id: session_id
        }}
     end
   end
 
-  defp session_id(doc) do
+  defp fetch_session(doc) do
     case Map.get(doc, "session") do
-      s when is_binary(s) and s != "" -> s
-      _ -> nil
+      nil -> {:ok, nil}
+      s when is_binary(s) and s != "" -> {:ok, s}
+      s -> {:error, {:invalid_session, s}}
+    end
+  end
+
+  defp fetch_label(doc) do
+    case Map.get(doc, "label") || Map.get(doc, "scope") do
+      nil -> {:ok, nil}
+      l when is_binary(l) -> {:ok, l}
+      l -> {:error, {:invalid_label, l}}
+    end
+  end
+
+  defp check_unique_source_ids(records) do
+    ids = Enum.map(records, & &1.source_id)
+
+    case ids -- Enum.uniq(ids) do
+      [] -> :ok
+      [dup | _] -> {:error, {:duplicate_source_id, dup}}
+    end
+  end
+
+  defp check_recorded_session(records, session_id) do
+    if is_nil(session_id) and Enum.any?(records, &(&1.origin == :recorded)) do
+      {:error, :recorded_stream_requires_session}
+    else
+      :ok
     end
   end
 
@@ -139,7 +189,7 @@ defmodule ScmRecord.Replay do
               if record.direction == :unknown do
                 # Continuity between unknown-direction records cannot be
                 # established: each record is its own capture segment.
-                {final_events, parser} = ScmRecord.Protocol.Link.finalize(parser)
+                {final_events, _parser} = ScmRecord.Protocol.Link.finalize(parser)
                 {link_events ++ final_events, nil, 1}
               else
                 {link_events, parser, 0}
@@ -306,9 +356,19 @@ defmodule ScmRecord.Replay do
   defp note_text(note) when is_tuple(note), do: inspect(note)
 
   defp read_file(path) do
-    case File.read(path) do
-      {:ok, body} -> {:ok, body}
-      {:error, reason} -> {:error, {:unreadable_file, path, reason}}
+    # Enforce the file bound before reading anything into memory.
+    case File.stat(path) do
+      {:ok, %{size: size}} when size > @max_stream_bytes ->
+        {:error, {:oversized_stream, size, @max_stream_bytes}}
+
+      {:ok, _stat} ->
+        case File.read(path) do
+          {:ok, body} -> {:ok, body}
+          {:error, reason} -> {:error, {:unreadable_file, path, reason}}
+        end
+
+      {:error, reason} ->
+        {:error, {:unreadable_file, path, reason}}
     end
   end
 
@@ -319,9 +379,18 @@ defmodule ScmRecord.Replay do
     e -> {:error, {:invalid_json, Exception.message(e)}}
   end
 
-  defp fetch_records(%{"schema_version" => version, "records" => raw})
-       when is_integer(version) and is_list(raw),
-       do: {:ok, raw}
+  defp fetch_records(%{"schema_version" => @schema_version, "records" => raw})
+       when is_list(raw) do
+    if length(raw) > @max_records do
+      {:error, {:too_many_records, length(raw), @max_records}}
+    else
+      {:ok, raw}
+    end
+  end
+
+  defp fetch_records(%{"schema_version" => version}) when version != @schema_version do
+    {:error, {:unsupported_schema_version, version}}
+  end
 
   defp fetch_records(_doc), do: {:error, :missing_records_envelope}
 
