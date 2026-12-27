@@ -723,4 +723,115 @@ defmodule ScmRecord.ReplayTest do
       assert :crypto.hash(:sha256, File.read!(path)) == before
     end
   end
+
+  describe "R5 source spans and emission order" do
+    setup do
+      dir = Path.join(System.tmp_dir!(), "scm-record-test-#{System.unique_integer()}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      %{dir: dir}
+    end
+
+    test "a frame spanning records is attributed to every contributing record" do
+      {:ok, stream} = Replay.load_stream(@stream_link)
+      events = Replay.decode_events(stream)
+
+      frame =
+        Enum.find(events, fn
+          {:link, _r, e} -> e.kind == :frame
+          _ -> false
+        end)
+
+      assert {:link, completing_record, event} = frame
+      # The completing record alone is not the attribution: the span lists
+      # both halves, their time range, the segment and the capture identity.
+      assert completing_record.source_id == "synthetic-request-part-2"
+
+      assert event.source_span == %{
+               capture: "synthetic-link-replay-1",
+               segment: 0,
+               direction: :pc_to_cnc,
+               offset_start: 0,
+               offset_end: 21,
+               record_ids: ["synthetic-request-part-1", "synthetic-request-part-2"],
+               time_us_start: 1000,
+               time_us_end: 2000
+             }
+
+      # A single-record event lists only its own record.
+      poll =
+        Enum.find(events, fn
+          {:link, _r, e} -> e.kind == :poll
+          _ -> false
+        end)
+
+      assert {:link, _r, poll_event} = poll
+      assert poll_event.source_span.record_ids == ["synthetic-poll-and-controls"]
+      assert poll_event.source_span.time_us_start == 3000
+      assert poll_event.source_span.time_us_end == 3000
+    end
+
+    test "untimed streams report an unknown time range, never an invented one", %{dir: dir} do
+      records = [
+        link_record("part-1", @part1, "pc_to_cnc", 1000) |> Map.delete("time_us"),
+        link_record("part-2", @part2, "pc_to_cnc", 2000) |> Map.delete("time_us")
+      ]
+
+      events = decode_records(dir, records)
+
+      frame =
+        Enum.find(events, fn
+          {:link, _r, e} -> e.kind == :frame
+          _ -> false
+        end)
+
+      assert {:link, _r, event} = frame
+      assert event.source_span.time_us_start == nil
+      assert event.source_span.time_us_end == nil
+      assert event.source_span.record_ids == ["part-1", "part-2"]
+    end
+
+    test "post-gap events belong to a new segment in their spans", %{dir: dir} do
+      events =
+        decode_records(dir, [
+          link_record("part-1", @part1, "pc_to_cnc", 1000),
+          gap_record("gap-1", "pc_to_cnc", 1500),
+          link_record("part-2", @part2, "pc_to_cnc", 2000)
+        ])
+
+      spans =
+        for {:link, _r, e} <- events do
+          {e.kind, e.source_span.segment, e.source_span.record_ids}
+        end
+
+      # The finalized pre-gap buffer stays in segment 0; every post-gap
+      # event is in segment 1 and never lists pre-gap records.
+      assert {:incomplete, 0, ["part-1"]} in spans
+
+      post_gap = Enum.filter(spans, fn {_kind, segment, _ids} -> segment == 1 end)
+      assert post_gap != []
+      assert Enum.all?(post_gap, fn {_kind, _seg, ids} -> ids == ["part-2"] end)
+    end
+
+    test "trailing end-of-stream events follow capture position, not direction order", %{dir: dir} do
+      # The pc_to_cnc partial comes first in the file; alphabetically
+      # cnc_to_pc would sort first. Trailing events must follow the file
+      # position of their last contributing record.
+      events =
+        decode_records(dir, [
+          link_record("pc-first", @part1, "pc_to_cnc", 1000),
+          link_record("cnc-second", @part1, "cnc_to_pc", 2000)
+        ])
+
+      trailing = Enum.filter(events, fn {:link, _r, e} -> e.kind == :incomplete end)
+
+      assert [
+               {:link, %Record{source_id: "pc-first"}, pc_event},
+               {:link, %Record{source_id: "cnc-second"}, cnc_event}
+             ] = trailing
+
+      assert pc_event.source_span.record_ids == ["pc-first"]
+      assert cnc_event.source_span.record_ids == ["cnc-second"]
+    end
+  end
 end

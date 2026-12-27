@@ -142,9 +142,33 @@ defmodule ScmRecordWeb.ObserverLiveTest do
       assert view |> element("#diag-incomplete") |> render() =~ "1"
 
       # The length-damaged frame passes modulo 250 but is not eligible for
-      # trusted state: the eligibility gate is shown as not eligible.
+      # qualified observations: the eligibility gate is shown as not eligible.
       full = render(view)
       assert full =~ "candidate eligibility: not eligible"
+    end
+
+    test "R5: link rows show capture spans and the two-level BCC statistics" do
+      {:ok, view, html} = open_fixture("stream-link")
+
+      # The frame completed by part-2 is attributed to both contributing
+      # records with their time range, not to the completing record alone.
+      assert html =~ "span: synthetic-request-part-1, synthetic-request-part-2"
+      assert html =~ "segment 0"
+      assert html =~ "time 1000–2000 µs"
+      assert html =~ "emission order"
+
+      # Qualifying vs all-candidate statistics are both rendered.
+      qualifying = view |> element("#qualifying-table") |> render()
+      assert qualifying =~ "Qualifying candidates"
+      assert qualifying =~ "Pass both (ambiguous)"
+
+      excluded = view |> element("#excluded-table") |> render()
+      assert excluded =~ "Recovery-tainted"
+      assert excluded =~ "Undersized header"
+
+      # The clean stream-link frame is the only qualifying candidate and it
+      # passes exactly the modulo-250 hypothesis.
+      assert html =~ "All closed frame candidates (raw diagnostics)"
     end
   end
 

@@ -520,4 +520,57 @@ defmodule ScmRecord.LinkTest do
     assert complete.kind == :frame
     assert complete.status == :complete
   end
+
+  test "R5: summarize separates all-candidate diagnostics from qualifying statistics" do
+    # Seven closed candidates covering every category:
+    eligible = build_frame()
+    mod256_only = build_frame(0x05, @body, 256)
+    ambiguous = build_frame(0x02, :binary.copy(<<0x00>>, 5) <> <<0xE0>>, 250)
+    undersized = build_frame(0x02, <<0xF4>>, 250)
+
+    <<head::binary-size(3), _len, tail::binary>> = build_frame()
+    mismatch = head <> <<byte_size(@body) + 3>> <> tail
+
+    frame = build_frame()
+    <<a::binary-size(byte_size(frame) - 1), _bcc>> = frame
+    bcc_failed = a <> <<0x77>>
+
+    bad_body = <<0x20, @dle, 0x41, 0x42>>
+    bad = <<@dle, @stx, 0x02, byte_size(bad_body), bad_body::binary, @dle, @etx, 0x00>>
+    tainted = build_frame()
+
+    # Order matters: a length mismatch taints the rest of the segment, so
+    # the clean candidates come first, then the mismatch, then the
+    # invalid-escape damage with its recovered (tainted) frame.
+    stream =
+      eligible <>
+        mod256_only <> ambiguous <> undersized <> bcc_failed <> mismatch <> bad <> tainted
+
+    summary = Link.summarize(events_of([stream]))
+
+    # All-candidate level: every closed frame counts, whatever its defects.
+    assert summary.frames == 7
+    assert summary.complete == 6
+    assert summary.length_mismatch == 1
+
+    # Qualifying level: structurally valid and untainted only.
+    assert summary.qualifying.candidates == 4
+    assert summary.qualifying.bcc_mod_250_only == 1
+    assert summary.qualifying.bcc_mod_256_only == 1
+    assert summary.qualifying.bcc_both == 1
+    assert summary.qualifying.bcc_neither == 1
+    assert summary.qualifying.eligible == 2
+
+    # Exclusions are mutually exclusive primary reasons; together with the
+    # eligible count they account for every closed candidate.
+    assert summary.excluded == %{
+             length_mismatch: 1,
+             undersized_header: 1,
+             recovery_tainted: 1,
+             bcc_failed: 1,
+             ambiguous_both_pass: 1
+           }
+
+    assert summary.qualifying.eligible + Enum.sum(Map.values(summary.excluded)) == summary.frames
+  end
 end

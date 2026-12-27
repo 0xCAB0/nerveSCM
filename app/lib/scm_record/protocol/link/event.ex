@@ -34,6 +34,11 @@ defmodule ScmRecord.Protocol.Link.Event do
     # capture segment (or is itself the damage). Recovered candidates are
     # excluded from qualified observations until independently corroborated.
     recovery_tainted: false,
+    # Replay-level provenance (filled by ScmRecord.Replay, nil at the parser
+    # level): capture session, segment number, direction, segment-relative
+    # offsets, contributing record ids and their known time range. This is
+    # the capture position, distinct from the parser's emission order.
+    source_span: nil,
     detail: []
   ]
 end

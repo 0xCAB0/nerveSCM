@@ -147,13 +147,30 @@ defmodule ScmRecord.Protocol.Link do
   end
 
   @doc """
-  Aggregate verdicts over a run of events: how many complete frames there
-  are, how many pass each printed BCC hypothesis, and how many frames the
-  two hypotheses actually distinguish. Diagnostic only — this summary never
-  feeds production decisions by itself.
+  Aggregate verdicts over a run of events. Diagnostic only — this summary
+  never feeds production decisions by itself, and no winner between the two
+  printed BCC hypotheses is ever selected here.
+
+  Two levels are reported:
+
+    * **all closed frame candidates** — the legacy counters (`frames`,
+      `complete`, `bcc_pass_*`, `bcc_distinguishing`) cover every closed
+      frame, including length-invalid, undersized and recovery-tainted
+      ones. `bcc_distinguishing` only means the residues differ, even when
+      neither hypothesis passes;
+    * **qualifying candidates** — closed frames with an agreeing declared
+      length, an interpretable six-byte header and no recovery taint. Among
+      these, `qualifying` counts mod-250-only, mod-256-only, both-pass
+      (ambiguous) and neither-pass, plus how many are eligible under
+      `frame_eligible?/1`. `excluded` breaks the remaining candidates down
+      by their primary exclusion reason (mutually exclusive, in priority
+      order: length mismatch, undersized header, recovery taint, failed
+      BCC, ambiguous both-pass).
   """
   def summarize(events) do
     frames = Enum.filter(events, &match?(%Event{kind: :frame}, &1))
+
+    qualifying = Enum.filter(frames, &qualifying_candidate?/1)
 
     %{
       events: length(events),
@@ -169,9 +186,52 @@ defmodule ScmRecord.Protocol.Link do
       bcc_pass_mod_256: Enum.count(frames, & &1.bcc.pass_mod_256),
       bcc_pass_both: Enum.count(frames, &(&1.bcc.pass_mod_250 and &1.bcc.pass_mod_256)),
       bcc_pass_neither: Enum.count(frames, &(!&1.bcc.pass_mod_250 and !&1.bcc.pass_mod_256)),
-      bcc_distinguishing: Enum.count(frames, & &1.bcc.distinguishes)
+      bcc_distinguishing: Enum.count(frames, & &1.bcc.distinguishes),
+      qualifying: %{
+        candidates: length(qualifying),
+        bcc_mod_250_only:
+          Enum.count(qualifying, &(&1.bcc.pass_mod_250 and not &1.bcc.pass_mod_256)),
+        bcc_mod_256_only:
+          Enum.count(qualifying, &(&1.bcc.pass_mod_256 and not &1.bcc.pass_mod_250)),
+        bcc_both: Enum.count(qualifying, &(&1.bcc.pass_mod_250 and &1.bcc.pass_mod_256)),
+        bcc_neither: Enum.count(qualifying, &(!&1.bcc.pass_mod_250 and !&1.bcc.pass_mod_256)),
+        eligible: Enum.count(qualifying, &frame_eligible?/1)
+      },
+      excluded: %{
+        length_mismatch: Enum.count(frames, &(&1.status == :length_mismatch)),
+        undersized_header:
+          Enum.count(frames, &(&1.status == :complete and undersized_header?(&1))),
+        recovery_tainted:
+          Enum.count(
+            frames,
+            &(&1.status == :complete and not undersized_header?(&1) and &1.recovery_tainted)
+          ),
+        bcc_failed:
+          Enum.count(
+            frames,
+            &(qualifying_candidate?(&1) and !&1.bcc.pass_mod_250 and !&1.bcc.pass_mod_256)
+          ),
+        ambiguous_both_pass:
+          Enum.count(
+            frames,
+            &(qualifying_candidate?(&1) and &1.bcc.pass_mod_250 and &1.bcc.pass_mod_256)
+          )
+      }
     }
   end
+
+  # Structurally valid, untainted closed candidate — the population over
+  # which BCC hypothesis statistics are meaningful.
+  defp qualifying_candidate?(
+         %Event{kind: :frame, status: :complete, recovery_tainted: false} = event
+       ) do
+    not undersized_header?(event)
+  end
+
+  defp qualifying_candidate?(_event), do: false
+
+  defp undersized_header?(%Event{frame: %{header: %{address_type: nil}}}), do: true
+  defp undersized_header?(_event), do: false
 
   @doc """
   Candidate eligibility gate for any future routing of link events into

@@ -151,15 +151,21 @@ defmodule ScmRecord.Replay do
   direction are never concatenated with each other (they may come from
   different channels): each one is parsed and finalized in isolation.
 
-  Offsets are relative to the direction's current capture segment; the
-  segment and contributing records identify the position in the recording.
+  Offsets are relative to the direction's current capture segment. Every
+  link event carries a `:source_span` (capture session, segment, direction,
+  offsets, contributing record ids and their known time range): a frame
+  completed by a later record is attributed to **all** records that fed its
+  bytes, not only the completing one. The event list order is the parser's
+  emission order (file fold); the span is the capture position. Trailing
+  end-of-stream events are ordered by the file position of their last
+  contributing record, then by segment offset.
   """
-  def decode_events(%__MODULE__{records: records}) do
+  def decode_events(%__MODULE__{records: records, session_id: capture}) do
     {events, link_states} =
       Enum.reduce(records, {[], %{}}, fn record, {acc, link_states} ->
         cond do
           record.gap ->
-            {closed, link_states} = close_segments_at_gap(link_states, record)
+            {closed, link_states} = close_segments_at_gap(link_states, record, capture)
             # Forward order: finalized segment events, then the gap marker.
             {[{:gap, record} | Enum.reverse(closed)] ++ acc, link_states}
 
@@ -180,10 +186,12 @@ defmodule ScmRecord.Replay do
           record.layer == :link ->
             entry =
               Map.get(link_states, record.direction) ||
-                %{parser: nil, last_record: nil, segment: 0}
+                %{parser: nil, last_record: nil, segment: 0, fed: []}
 
             parser = entry.parser || ScmRecord.Protocol.Link.init(direction: record.direction)
+            start_offset = parser.offset
             {link_events, parser} = ScmRecord.Protocol.Link.push(parser, record.payload)
+            end_offset = parser.offset
 
             {link_events, parser, segment_bump} =
               if record.direction == :unknown do
@@ -195,13 +203,22 @@ defmodule ScmRecord.Replay do
                 {link_events, parser, 0}
               end
 
-            tagged = Enum.map(link_events, &{:link, record, &1})
+            entry = %{
+              entry
+              | parser: parser,
+                last_record: record,
+                fed: entry.fed ++ [{record, start_offset, end_offset}]
+            }
+
+            tagged =
+              link_events
+              |> Enum.map(&{:link, record, &1})
+              |> attach_spans(entry, capture)
 
             link_states =
               Map.put(link_states, record.direction, %{
-                parser: parser,
-                last_record: record,
-                segment: entry.segment + segment_bump
+                entry
+                | segment: entry.segment + segment_bump
               })
 
             {Enum.reverse(tagged) ++ acc, link_states}
@@ -210,14 +227,21 @@ defmodule ScmRecord.Replay do
 
     # End each direction's parser: a partial frame still buffered when the
     # stream ends is surfaced as an incomplete event, never repaired. The
-    # event is attributed to the last record of that direction.
+    # event is attributed to the last record of that direction. Trailing
+    # events follow the file position of that record (capture order), not
+    # the alphabetical order of directions.
+    record_index = Map.new(Enum.with_index(records), fn {r, i} -> {r.source_id, i} end)
+
     trailing =
       link_states
       |> Enum.filter(fn {_direction, %{parser: parser}} -> parser != nil end)
-      |> Enum.sort_by(fn {direction, _} -> direction end)
-      |> Enum.flat_map(fn {_direction, %{parser: parser, last_record: last_record}} ->
-        {final_events, _parser} = ScmRecord.Protocol.Link.finalize(parser)
-        Enum.map(final_events, &{:link, last_record, &1})
+      |> Enum.sort_by(fn {_direction, %{last_record: r}} -> record_index[r.source_id] end)
+      |> Enum.flat_map(fn {_direction, entry} ->
+        {final_events, _parser} = ScmRecord.Protocol.Link.finalize(entry.parser)
+
+        final_events
+        |> Enum.map(&{:link, entry.last_record, &1})
+        |> attach_spans(entry, capture)
       end)
 
     Enum.reverse(events) ++ trailing
@@ -227,7 +251,7 @@ defmodule ScmRecord.Replay do
   # Buffered partial structures are finalized (never bridged with post-gap
   # bytes) and marked as discontinuous; the next link record of that
   # direction starts a fresh parser in a new segment.
-  defp close_segments_at_gap(link_states, gap_record) do
+  defp close_segments_at_gap(link_states, gap_record, capture) do
     affected =
       case gap_record.direction do
         :unknown -> Map.keys(link_states)
@@ -236,12 +260,12 @@ defmodule ScmRecord.Replay do
 
     Enum.reduce(affected, {[], link_states}, fn direction, {acc, states} ->
       case Map.get(states, direction) do
-        %{parser: parser, last_record: last_record, segment: segment}
-        when not is_nil(parser) ->
+        %{parser: parser, last_record: last_record} = entry when not is_nil(parser) ->
           {final_events, _parser} = ScmRecord.Protocol.Link.finalize(parser)
 
           tagged =
-            Enum.map(final_events, fn event ->
+            final_events
+            |> Enum.map(fn event ->
               {:link, last_record,
                %{
                  event
@@ -250,12 +274,14 @@ defmodule ScmRecord.Replay do
                        [:capture_gap_boundary, {:gap_record_id, gap_record.source_id}]
                }}
             end)
+            |> attach_spans(entry, capture)
 
           states =
             Map.put(states, direction, %{
               parser: nil,
               last_record: nil,
-              segment: segment + 1
+              segment: entry.segment + 1,
+              fed: []
             })
 
           {acc ++ tagged, states}
@@ -264,6 +290,35 @@ defmodule ScmRecord.Replay do
           {acc, states}
       end
     end)
+  end
+
+  # Attach capture-position provenance to tagged link events. Contributing
+  # records are those whose fed byte ranges intersect the event's offsets;
+  # the time range covers their known timestamps (nil when none is known).
+  defp attach_spans(tagged, entry, capture) do
+    Enum.map(tagged, fn {:link, record, event} ->
+      {:link, record, %{event | source_span: source_span(event, entry, capture)}}
+    end)
+  end
+
+  defp source_span(event, entry, capture) do
+    contributors =
+      Enum.filter(entry.fed, fn {_record, fed_start, fed_end} ->
+        fed_start < event.offset_end and fed_end > event.offset_start
+      end)
+
+    times = for {record, _, _} <- contributors, is_integer(record.time_us), do: record.time_us
+
+    %{
+      capture: capture,
+      segment: entry.segment,
+      direction: event.direction,
+      offset_start: event.offset_start,
+      offset_end: event.offset_end,
+      record_ids: Enum.map(contributors, fn {record, _, _} -> record.source_id end),
+      time_us_start: if(times == [], do: nil, else: Enum.min(times)),
+      time_us_end: if(times == [], do: nil, else: Enum.max(times))
+    }
   end
 
   @doc """

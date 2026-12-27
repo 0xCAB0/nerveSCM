@@ -233,7 +233,8 @@ defmodule ScmRecordWeb.ObserverLive do
       notes: link_notes(event),
       bcc: event.bcc,
       recovery: recovery_of(event),
-      frame: frame_summary(event)
+      frame: frame_summary(event),
+      span: event.source_span
     }
   end
 
@@ -447,6 +448,12 @@ defmodule ScmRecordWeb.ObserverLive do
           somme modulo 256. A frame passing one formula has not selected the
           machine's rule.
         </p>
+        <h3>All closed frame candidates (raw diagnostics)</h3>
+        <p class="muted">
+          These counters include length-invalid, undersized and
+          recovery-tainted candidates. "Distinguishing" only means the two
+          residues differ — even when neither hypothesis passes.
+        </p>
         <table class="kv">
           <tr><th>Frames</th><td><%= @snapshot.link_summary.frames %></td></tr>
           <tr><th>Complete frames</th><td><%= @snapshot.link_summary.complete %></td></tr>
@@ -467,6 +474,64 @@ defmodule ScmRecordWeb.ObserverLive do
           </tr>
           <tr><th>Polls</th><td><%= @snapshot.link_summary.polls %></td></tr>
           <tr><th>Control bytes</th><td><%= @snapshot.link_summary.controls %></td></tr>
+        </table>
+
+        <h3>Qualifying candidates (structurally valid, untainted)</h3>
+        <p class="muted">
+          Qualifying candidates are closed, have an agreeing declared length,
+          an interpretable six-byte header and no recovery taint. Only these
+          are meaningful for comparing the printed BCC hypotheses. No
+          hypothesis is ever selected here.
+        </p>
+        <table class="kv" id="qualifying-table">
+          <tr>
+            <th>Qualifying candidates</th>
+            <td><%= @snapshot.link_summary.qualifying.candidates %></td>
+          </tr>
+          <tr>
+            <th>Pass modulo 250 only</th>
+            <td><%= @snapshot.link_summary.qualifying.bcc_mod_250_only %></td>
+          </tr>
+          <tr>
+            <th>Pass modulo 256 only</th>
+            <td><%= @snapshot.link_summary.qualifying.bcc_mod_256_only %></td>
+          </tr>
+          <tr>
+            <th>Pass both (ambiguous)</th>
+            <td><%= @snapshot.link_summary.qualifying.bcc_both %></td>
+          </tr>
+          <tr>
+            <th>Pass neither</th>
+            <td><%= @snapshot.link_summary.qualifying.bcc_neither %></td>
+          </tr>
+          <tr>
+            <th>Eligible (exactly one hypothesis)</th>
+            <td><%= @snapshot.link_summary.qualifying.eligible %></td>
+          </tr>
+        </table>
+
+        <h3>Excluded candidates (primary reason, mutually exclusive)</h3>
+        <table class="kv" id="excluded-table">
+          <tr>
+            <th>Length mismatch</th>
+            <td><%= @snapshot.link_summary.excluded.length_mismatch %></td>
+          </tr>
+          <tr>
+            <th>Undersized header</th>
+            <td><%= @snapshot.link_summary.excluded.undersized_header %></td>
+          </tr>
+          <tr>
+            <th>Recovery-tainted</th>
+            <td><%= @snapshot.link_summary.excluded.recovery_tainted %></td>
+          </tr>
+          <tr>
+            <th>BCC failed (neither)</th>
+            <td><%= @snapshot.link_summary.excluded.bcc_failed %></td>
+          </tr>
+          <tr>
+            <th>Ambiguous (both pass)</th>
+            <td><%= @snapshot.link_summary.excluded.ambiguous_both_pass %></td>
+          </tr>
         </table>
       </section>
 
@@ -547,7 +612,13 @@ defmodule ScmRecordWeb.ObserverLive do
       </section>
 
       <section class="card" id="timeline-card">
-        <h2>Replay timeline (all events; applied = before cursor)</h2>
+        <h2>Replay timeline (emission order; capture position in each span)</h2>
+        <p class="muted">
+          Rows follow the parser's emission order (the file fold). The
+          capture span under each source record lists every record that fed
+          the event's bytes, its segment and the known time range — a frame
+          completed by a later record is attributed to all contributors.
+        </p>
         <table class="timeline">
           <thead>
             <tr>
@@ -577,12 +648,17 @@ defmodule ScmRecordWeb.ObserverLive do
                 <span class={"badge badge-#{row.tone}"}><%= row.status %></span>
                 <div class="muted small">
                   <%= row.origin %> · <%= row.direction %> ·
-                  time <%= row.time_us || "—" %> µs
+                  record time <%= row.time_us || "—" %> µs
                 </div>
               </td>
               <td>
                 <code><%= row.source_id %></code>
                 <div :if={row.provenance} class="muted small"><%= row.provenance %></div>
+                <div :if={Map.get(row, :span)} class="muted small">
+                  span: <%= Enum.join(row.span.record_ids, ", ") %> ·
+                  segment <%= row.span.segment %> ·
+                  time <%= row.span.time_us_start || "?" %>–<%= row.span.time_us_end || "?" %> µs
+                </div>
               </td>
               <td class="hex"><%= row.raw_hex %></td>
               <td><%= row.offsets || "—" %></td>
