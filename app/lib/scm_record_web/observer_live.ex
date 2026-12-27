@@ -28,6 +28,10 @@ defmodule ScmRecordWeb.ObserverLive do
   alias ScmRecord.Observer.Snapshot
   alias ScmRecord.Protocol.Link
 
+  # Timeline rows are paginated: only one page of rows is held/rendered at
+  # a time (the full event timeline stays in the supervised session).
+  @page_size 50
+
   @impl true
   def mount(_params, session, socket) do
     socket =
@@ -38,6 +42,8 @@ defmodule ScmRecordWeb.ObserverLive do
         session_id: nil,
         snapshot: nil,
         rows: [],
+        page: 0,
+        page_size: @page_size,
         error: nil,
         selected_fixture: nil
       )
@@ -79,6 +85,16 @@ defmodule ScmRecordWeb.ObserverLive do
     end
   end
 
+  def handle_event("page", %{"dir" => dir}, socket)
+      when dir in ["prev", "next"] and socket.assigns.snapshot != nil do
+    total = socket.assigns.snapshot.total
+    pages = max(1, div(total + @page_size - 1, @page_size))
+    delta = if dir == "prev", do: -1, else: 1
+    page = (socket.assigns.page + delta) |> max(0) |> min(pages - 1)
+
+    {:noreply, assign(socket, page: page, rows: rows(socket.assigns.snapshot, page))}
+  end
+
   def handle_event(_unknown, _params, socket), do: {:noreply, socket}
 
   # -- session plumbing ------------------------------------------------------
@@ -92,6 +108,7 @@ defmodule ScmRecordWeb.ObserverLive do
           error: "Unknown fixture: #{fixture_id}",
           snapshot: nil,
           rows: [],
+          page: 0,
           session_id: nil
         )
 
@@ -108,6 +125,7 @@ defmodule ScmRecordWeb.ObserverLive do
               error: "Could not start replay session: #{inspect(reason)}",
               snapshot: nil,
               rows: [],
+              page: 0,
               session_id: nil
             )
         end
@@ -121,7 +139,8 @@ defmodule ScmRecordWeb.ObserverLive do
         |> assign(
           session_id: id,
           snapshot: snapshot,
-          rows: rows(snapshot),
+          rows: rows(snapshot, 0),
+          page: 0,
           error: nil,
           sessions: Observer.session_ids()
         )
@@ -131,6 +150,7 @@ defmodule ScmRecordWeb.ObserverLive do
           error: "Replay session unavailable: #{inspect(reason)}",
           snapshot: nil,
           rows: [],
+          page: 0,
           session_id: nil
         )
     end
@@ -139,14 +159,19 @@ defmodule ScmRecordWeb.ObserverLive do
   defp apply_command(socket, command) do
     case guarded(fn -> ScmRecord.Observer.Session.command(socket.assigns.session_id, command) end) do
       {:ok, %Snapshot{} = snapshot} ->
+        # Keep the visible page at the cursor's position in the timeline.
+        page = page_for_cursor(snapshot.cursor)
+
         socket
-        |> assign(snapshot: snapshot, rows: rows(snapshot), error: nil)
+        |> assign(snapshot: snapshot, rows: rows(snapshot, page), page: page, error: nil)
         |> assign(:sessions, Observer.session_ids())
 
       {:error, reason} ->
         assign(socket, error: "Playback command failed: #{inspect(reason)}")
     end
   end
+
+  defp page_for_cursor(cursor), do: div(max(cursor - 1, 0), @page_size)
 
   defp guarded(fun) do
     fun.()
@@ -156,9 +181,10 @@ defmodule ScmRecordWeb.ObserverLive do
 
   # -- view models -----------------------------------------------------------
 
-  defp rows(%Snapshot{events: events}) do
+  defp rows(%Snapshot{events: events}, page) do
     events
     |> Enum.with_index()
+    |> Enum.slice(page * @page_size, @page_size)
     |> Enum.map(fn {event, index} -> row(event, index) end)
   end
 
@@ -619,6 +645,28 @@ defmodule ScmRecordWeb.ObserverLive do
           the event's bytes, its segment and the known time range — a frame
           completed by a later record is attributed to all contributors.
         </p>
+        <div class="controls" id="pagination">
+          <button
+            id="btn-page-prev"
+            phx-click="page"
+            phx-value-dir="prev"
+            disabled={@page == 0}
+          >
+            ◀ Page
+          </button>
+          <span id="page-counter">
+            Page <%= @page + 1 %> / <%= max(1, div(@snapshot.total + @page_size - 1, @page_size)) %>
+            (rows of <%= @page_size %> per page)
+          </span>
+          <button
+            id="btn-page-next"
+            phx-click="page"
+            phx-value-dir="next"
+            disabled={(@page + 1) * @page_size >= @snapshot.total}
+          >
+            Page ▶
+          </button>
+        </div>
         <table class="timeline">
           <thead>
             <tr>

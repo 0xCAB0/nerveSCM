@@ -53,14 +53,21 @@ defmodule ScmRecord.Observer.Session do
 
     case Replay.load_stream(path) do
       {:ok, stream} ->
-        {:ok,
-         %{
-           id: id,
-           path: path,
-           stream: stream,
-           events: Replay.decode_events(stream),
-           cursor: 0
-         }}
+        events = Replay.decode_events(stream)
+        max_events = Application.get_env(:scm_record, :max_session_events, 50_000)
+
+        if length(events) > max_events do
+          {:stop, {:too_many_events, length(events), max_events}}
+        else
+          {:ok,
+           %{
+             id: id,
+             path: path,
+             stream: stream,
+             events: events,
+             cursor: 0
+           }}
+        end
 
       {:error, reason} ->
         {:stop, {:invalid_stream, reason}}

@@ -21,6 +21,16 @@ config :scm_record, ScmRecordWeb.Endpoint,
 
 config :phoenix, :json_library, Jason
 
+# Sprint 3A sources and bounds (defaults shown; override per environment):
+#   fixture_dir        — synthetic-only replay selector directory
+#   capture_dir        — private recorded-analysis source (git-ignored;
+#                        real captures never live in test/fixtures)
+#   max_session_events — explicit bound on one replay session's timeline
+# config :scm_record,
+#   fixture_dir: "test/fixtures",
+#   capture_dir: ".private/captures",
+#   max_session_events: 50_000
+
 config :logger, level: :info
 
 import_config "#{config_env()}.exs"

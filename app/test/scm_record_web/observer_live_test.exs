@@ -230,4 +230,78 @@ defmodule ScmRecordWeb.ObserverLiveTest do
       refute html =~ "Replay timeline"
     end
   end
+
+  describe "bounds and pagination" do
+    setup do
+      dir = Path.join(System.tmp_dir!(), "scm-live-test-#{System.unique_integer()}")
+      File.mkdir_p!(dir)
+
+      records =
+        for i <- 1..60 do
+          %{
+            "source_id" => "r-#{i}",
+            "origin" => "synthetic",
+            "layer" => "application",
+            "direction" => "unknown",
+            "hex" => "66 00 53 00"
+          }
+        end
+
+      File.write!(
+        Path.join(dir, "sixty.json"),
+        ScmRecord.ReplayTest.TmpJson.encode(%{"schema_version" => 1, "records" => records})
+      )
+
+      old_dir = Application.get_env(:scm_record, :fixture_dir)
+      Application.put_env(:scm_record, :fixture_dir, dir)
+
+      on_exit(fn ->
+        if old_dir,
+          do: Application.put_env(:scm_record, :fixture_dir, old_dir),
+          else: Application.delete_env(:scm_record, :fixture_dir)
+
+        File.rm_rf!(dir)
+      end)
+
+      %{dir: dir}
+    end
+
+    test "timeline rows are paginated and page navigation keeps the cursor" do
+      {:ok, view, html} =
+        live_isolated(build_conn(), ObserverLive, session: %{"fixture" => "sixty"})
+
+      assert html =~ "0 / 60"
+      assert html =~ "Page 1 / 2"
+      assert html =~ "event-49"
+      refute html =~ "event-50"
+
+      html = view |> element("#btn-page-next") |> render_click()
+      assert html =~ "Page 2 / 2"
+      assert html =~ "event-50"
+      assert html =~ "event-59"
+      # Paging is a view change only: the cursor stays put.
+      assert html =~ "0 / 60"
+
+      html = view |> element("#btn-page-prev") |> render_click()
+      assert html =~ "Page 1 / 2"
+      refute html =~ "event-50"
+
+      # Seeking to an event on the other page moves the visible page too.
+      html = view |> element("#btn-last") |> render_click()
+      assert html =~ "60 / 60"
+      assert html =~ "Page 2 / 2"
+    end
+
+    test "session event bounds reject oversized timelines", %{dir: dir} do
+      Application.put_env(:scm_record, :max_session_events, 10)
+      on_exit(fn -> Application.delete_env(:scm_record, :max_session_events) end)
+
+      id = "bounded-#{System.unique_integer([:positive])}"
+
+      assert {:error, {:too_many_events, 60, 10}} =
+               ScmRecord.Observer.start_session(id, Path.join(dir, "sixty.json"))
+
+      refute id in ScmRecord.Observer.session_ids()
+    end
+  end
 end

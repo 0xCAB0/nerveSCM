@@ -1,0 +1,360 @@
+defmodule ScmRecord.Capture.Manifest do
+  @moduledoc """
+  Pure validation of a private capture manifest (schema version 1).
+
+  A manifest identifies one authorized recording session and keeps the
+  facts about its acquisition explicit and separated:
+
+    * `capture_id`      — pseudonymous capture/session identity (no owner
+                          names, machine serials or job designs);
+    * `scope`           — free-text label of what this material is;
+    * `raw_source`      — the untouched original recording: relative `path`,
+                          `sha256` and `bytes`;
+    * `acquisition`     — the recording `tool` and `version`;
+    * `line_settings`   — `configured` (what the acquisition software was
+                          set to) and `measured` (what was actually
+                          observed on the line), kept strictly apart.
+                          Unknown values stay unknown — an empty
+                          `measured` map means nothing was measured;
+    * `direction_mapping` — optional map of direction to acquisition
+                          channel;
+    * `timebase`        — optional `kind` (`monotonic`, `wallclock`,
+                          `unknown`) and `resolution_us` (null if unknown);
+    * `loss_indicators` — optional list of framing/parity/loss markers
+                          reported by the acquisition tool;
+    * `operator_observations` — separately timestamped operator notes with
+                          privacy-safe ids (`id`, `time`, `note`);
+    * `derived_stream`  — the replay-stream export derived from the raw
+                          recording: relative `path` and the
+                          `transformation` that produced it.
+
+  Nothing here reads files or touches a device; see `ScmRecord.Capture`
+  for the read-only import that verifies the raw source against this
+  manifest.
+  """
+
+  @schema_version 1
+
+  def schema_version, do: @schema_version
+
+  @doc "Validates a decoded manifest map. Returns `{:ok, map}` or `{:error, reason}`."
+  def validate(doc) when is_map(doc) do
+    with :ok <- check_version(doc),
+         {:ok, capture_id} <- fetch_string(doc, "capture_id"),
+         {:ok, scope} <- fetch_string(doc, "scope"),
+         {:ok, raw_source} <- fetch_raw_source(doc),
+         {:ok, acquisition} <- fetch_acquisition(doc),
+         {:ok, line_settings} <- fetch_line_settings(doc),
+         {:ok, derived_stream} <- fetch_derived_stream(doc),
+         {:ok, direction_mapping} <- fetch_optional_map(doc, "direction_mapping"),
+         {:ok, timebase} <- fetch_timebase(doc),
+         {:ok, loss_indicators} <- fetch_loss_indicators(doc),
+         {:ok, observations} <- fetch_observations(doc) do
+      {:ok,
+       %{
+         schema_version: @schema_version,
+         capture_id: capture_id,
+         scope: scope,
+         raw_source: raw_source,
+         acquisition: acquisition,
+         line_settings: line_settings,
+         derived_stream: derived_stream,
+         direction_mapping: direction_mapping,
+         timebase: timebase,
+         loss_indicators: loss_indicators,
+         operator_observations: observations
+       }}
+    end
+  end
+
+  def validate(_doc), do: {:error, :manifest_must_be_a_map}
+
+  defp check_version(%{"schema_version" => @schema_version}), do: :ok
+
+  defp check_version(%{"schema_version" => v}),
+    do: {:error, {:unsupported_manifest_version, v}}
+
+  defp check_version(_), do: {:error, :missing_manifest_version}
+
+  defp fetch_string(doc, key) do
+    case Map.get(doc, key) do
+      s when is_binary(s) and s != "" -> {:ok, s}
+      other -> {:error, {:missing_or_invalid, key, other}}
+    end
+  end
+
+  defp fetch_raw_source(doc) do
+    with {:ok, raw} <- fetch_map(doc, "raw_source"),
+         {:ok, path} <- fetch_string(raw, "path"),
+         {:ok, sha256} <- fetch_string(raw, "sha256"),
+         :ok <- check_sha256(sha256),
+         {:ok, bytes} <- fetch_non_neg_integer(raw, "bytes") do
+      {:ok, %{path: path, sha256: String.downcase(sha256), bytes: bytes}}
+    end
+  end
+
+  defp check_sha256(hash) do
+    if Regex.match?(~r/^[0-9a-fA-F]{64}$/, hash) do
+      :ok
+    else
+      {:error, {:invalid_sha256, hash}}
+    end
+  end
+
+  defp fetch_acquisition(doc) do
+    with {:ok, acq} <- fetch_map(doc, "acquisition"),
+         {:ok, tool} <- fetch_string(acq, "tool"),
+         {:ok, version} <- fetch_string(acq, "version") do
+      {:ok, %{tool: tool, version: version}}
+    end
+  end
+
+  # Configured and measured settings must both be present and kept apart:
+  # a configured baud rate is never evidence of the measured one.
+  defp fetch_line_settings(doc) do
+    with {:ok, settings} <- fetch_map(doc, "line_settings"),
+         {:ok, configured} <- fetch_map(settings, "configured"),
+         {:ok, measured} <- fetch_map(settings, "measured") do
+      {:ok, %{configured: configured, measured: measured}}
+    end
+  end
+
+  defp fetch_derived_stream(doc) do
+    with {:ok, derived} <- fetch_map(doc, "derived_stream"),
+         {:ok, path} <- fetch_string(derived, "path"),
+         {:ok, transformation} <- fetch_string(derived, "transformation") do
+      {:ok, %{path: path, transformation: transformation}}
+    end
+  end
+
+  defp fetch_optional_map(doc, key) do
+    case denull(Map.get(doc, key)) do
+      nil -> {:ok, %{}}
+      m when is_map(m) -> {:ok, m}
+      other -> {:error, {:invalid_field, key, other}}
+    end
+  end
+
+  defp fetch_timebase(doc) do
+    case denull(Map.get(doc, "timebase")) do
+      nil ->
+        {:ok, %{kind: :unknown, resolution_us: nil}}
+
+      tb when is_map(tb) ->
+        kind = Map.get(tb, "kind", "unknown")
+        resolution = denull(Map.get(tb, "resolution_us"))
+
+        cond do
+          kind not in ["monotonic", "wallclock", "unknown"] ->
+            {:error, {:invalid_timebase_kind, kind}}
+
+          not (is_nil(resolution) or (is_integer(resolution) and resolution > 0)) ->
+            {:error, {:invalid_timebase_resolution, resolution}}
+
+          true ->
+            {:ok, %{kind: String.to_existing_atom(kind), resolution_us: resolution}}
+        end
+
+      other ->
+        {:error, {:invalid_field, "timebase", other}}
+    end
+  end
+
+  defp fetch_loss_indicators(doc) do
+    case denull(Map.get(doc, "loss_indicators")) do
+      nil -> {:ok, []}
+      list when is_list(list) -> {:ok, list}
+      other -> {:error, {:invalid_field, "loss_indicators", other}}
+    end
+  end
+
+  defp fetch_observations(doc) do
+    case denull(Map.get(doc, "operator_observations")) do
+      nil ->
+        {:ok, []}
+
+      list when is_list(list) ->
+        list
+        |> Enum.with_index()
+        |> Enum.reduce_while({:ok, []}, fn {obs, index}, {:ok, acc} ->
+          with {:ok, id} <- fetch_string(obs, "id"),
+               {:ok, time} <- fetch_string(obs, "time"),
+               {:ok, note} <- fetch_string(obs, "note") do
+            {:cont, {:ok, [%{id: id, time: time, note: note} | acc]}}
+          else
+            {:error, reason} -> {:halt, {:error, {:invalid_observation, index, reason}}}
+          end
+        end)
+        |> case do
+          {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
+          error -> error
+        end
+
+      other ->
+        {:error, {:invalid_field, "operator_observations", other}}
+    end
+  end
+
+  defp fetch_map(doc, key) do
+    case Map.get(doc, key) do
+      m when is_map(m) -> {:ok, m}
+      other -> {:error, {:missing_or_invalid, key, other}}
+    end
+  end
+
+  defp fetch_non_neg_integer(doc, key) do
+    case Map.get(doc, key) do
+      n when is_integer(n) and n >= 0 -> {:ok, n}
+      other -> {:error, {:missing_or_invalid, key, other}}
+    end
+  end
+
+  # OTP's :json decodes JSON null as the atom :null; treat it as absent.
+  defp denull(:null), do: nil
+  defp denull(value), do: value
+end
+
+defmodule ScmRecord.Capture do
+  @moduledoc """
+  Read-only import of an authorized private recording (Sprint 3A).
+
+  This is the **distinct recorded-analysis source**, deliberately separate
+  from the synthetic fixture selector: real captures and their manifests
+  live in a private, git-ignored directory (default `.private/captures`,
+  configurable via `:capture_dir`), never in `test/fixtures`, logs or CI
+  artifacts.
+
+  `import/1` reads a capture manifest, verifies the untouched raw source
+  against its recorded SHA-256 and size, then loads the derived replay
+  stream through the strict `ScmRecord.Replay.load_stream/1` contract.
+  The derived stream must consist of `:recorded` records and its session
+  identity must equal the manifest's `capture_id`. Nothing is ever written,
+  moved or repaired; the raw recording is only read.
+
+  There is no transport here: importing a recording never opens a device,
+  port or socket, and nothing is transmitted anywhere.
+  """
+
+  alias ScmRecord.Capture.Manifest
+  alias ScmRecord.Replay
+
+  @doc """
+  Imports the capture described by the manifest at `manifest_path`.
+
+  Returns `{:ok, %{manifest: manifest, stream: stream, raw_sha256: hash}}`
+  or `{:error, reason}` with an actionable reason. Relative paths inside
+  the manifest resolve against the manifest's directory.
+  """
+  def import(manifest_path) when is_binary(manifest_path) do
+    with {:ok, body} <- read_bounded(manifest_path),
+         {:ok, doc} <- decode_json(body),
+         {:ok, manifest} <- Manifest.validate(doc),
+         base_dir = Path.dirname(manifest_path),
+         raw_path = Path.expand(manifest.raw_source.path, base_dir),
+         {:ok, hash} <- verify_raw(raw_path, manifest.raw_source),
+         stream_path = Path.expand(manifest.derived_stream.path, base_dir),
+         {:ok, stream} <- Replay.load_stream(stream_path),
+         :ok <- check_recorded(stream),
+         :ok <- check_session(stream, manifest.capture_id) do
+      {:ok, %{manifest: manifest, stream: stream, raw_sha256: hash}}
+    end
+  end
+
+  @doc """
+  Lists importable captures in the private capture directory: manifests
+  that pass validation, as `[%{capture_id: id, path: path}]`, sorted by id.
+  Invalid manifests are skipped (they cannot be imported anyway).
+  """
+  def list(dir \\ capture_dir()) do
+    dir
+    |> Path.join("*.manifest.json")
+    |> Path.wildcard()
+    |> Enum.flat_map(fn path ->
+      with {:ok, body} <- read_bounded(path),
+           {:ok, doc} <- decode_json(body),
+           {:ok, manifest} <- Manifest.validate(doc) do
+        [%{capture_id: manifest.capture_id, path: path}]
+      else
+        _ -> []
+      end
+    end)
+    |> Enum.sort_by(& &1.capture_id)
+  end
+
+  @doc "The private capture directory (git-ignored by project policy)."
+  def capture_dir do
+    Application.get_env(:scm_record, :capture_dir, ".private/captures")
+  end
+
+  defp read_bounded(path) do
+    max = Replay.max_stream_bytes()
+
+    case File.stat(path) do
+      {:ok, %{size: size}} when size > max ->
+        {:error, {:oversized_file, path, size, max}}
+
+      {:ok, _} ->
+        case File.read(path) do
+          {:ok, body} -> {:ok, body}
+          {:error, reason} -> {:error, {:unreadable_file, path, reason}}
+        end
+
+      {:error, reason} ->
+        {:error, {:unreadable_file, path, reason}}
+    end
+  end
+
+  defp decode_json(body) do
+    {:ok, :json.decode(body)}
+  rescue
+    e -> {:error, {:invalid_json, Exception.message(e)}}
+  end
+
+  # Verify the raw source read-only: size first, then content hash. The
+  # original recording is never modified.
+  defp verify_raw(path, %{sha256: expected, bytes: expected_bytes}) do
+    with {:ok, %{size: size}} <- stat(path),
+         :ok <- check_size(size, expected_bytes, path),
+         {:ok, body} <- read(path) do
+      hash = :crypto.hash(:sha256, body) |> Base.encode16(case: :lower)
+
+      if hash == expected do
+        {:ok, hash}
+      else
+        {:error, {:raw_hash_mismatch, path, expected: expected, actual: hash}}
+      end
+    end
+  end
+
+  defp stat(path) do
+    case File.stat(path) do
+      {:ok, stat} -> {:ok, stat}
+      {:error, reason} -> {:error, {:unreadable_raw_source, path, reason}}
+    end
+  end
+
+  defp read(path) do
+    case File.read(path) do
+      {:ok, body} -> {:ok, body}
+      {:error, reason} -> {:error, {:unreadable_raw_source, path, reason}}
+    end
+  end
+
+  defp check_size(size, expected, _path) when size == expected, do: :ok
+
+  defp check_size(size, expected, path),
+    do: {:error, {:raw_size_mismatch, path, expected: expected, actual: size}}
+
+  defp check_recorded(%Replay{records: records}) do
+    if Enum.all?(records, &(&1.origin == :recorded)) do
+      :ok
+    else
+      {:error, :import_requires_recorded_origin}
+    end
+  end
+
+  defp check_session(%Replay{session_id: session}, capture_id) when session == capture_id, do: :ok
+
+  defp check_session(%Replay{session_id: session}, capture_id),
+    do: {:error, {:capture_session_mismatch, expected: capture_id, actual: session}}
+end
