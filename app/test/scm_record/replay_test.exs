@@ -338,4 +338,192 @@ defmodule ScmRecord.ReplayTest do
       assert Replay.to_state_events(events, session: stream.session_id) == []
     end
   end
+
+  describe "R1 capture segmentation (temporary files)" do
+    setup do
+      dir = Path.join(System.tmp_dir!(), "scm-record-test-#{System.unique_integer()}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      %{dir: dir}
+    end
+
+    # The two halves of the committed stream-link synthetic frame.
+    @part1 "10 02 02 0E 20 00 FE 54 00 00"
+    @part2 "36 00 B5 00 00 00 01 00 10 03 7C"
+    @whole "10 02 02 0E 20 00 FE 54 00 00 36 00 B5 00 00 00 01 00 10 03 7C"
+
+    defp link_record(id, hex, direction, time_us) do
+      %{
+        "source_id" => id,
+        "origin" => "synthetic",
+        "layer" => "link",
+        "direction" => direction,
+        "time_us" => time_us,
+        "hex" => hex,
+        "source" => "constructed for the R1 gap-segmentation regression"
+      }
+    end
+
+    defp gap_record(id, direction, time_us) do
+      %{
+        "source_id" => id,
+        "origin" => "synthetic",
+        "layer" => "link",
+        "direction" => direction,
+        "time_us" => time_us,
+        "gap" => true,
+        "source" => "constructed recording-gap marker"
+      }
+    end
+
+    defp decode_records(dir, records) do
+      path =
+        Path.join(dir, "r1-#{System.unique_integer([:positive])}.json")
+        |> tap(fn p ->
+          File.write!(p, TmpJson.encode(%{"schema_version" => 1, "records" => records}))
+        end)
+
+      {:ok, stream} = Replay.load_stream(path)
+      Replay.decode_events(stream)
+    end
+
+    test "a gap between frame halves never bridges into a complete frame", %{dir: dir} do
+      events =
+        decode_records(dir, [
+          link_record("part-1", @part1, "pc_to_cnc", 1000),
+          gap_record("gap-1", "pc_to_cnc", 1500),
+          link_record("part-2", @part2, "pc_to_cnc", 2000)
+        ])
+
+      link_events = for {:link, _record, event} <- events, do: event
+
+      # No constructed frame may span the gap.
+      refute Enum.any?(link_events, &(&1.kind == :frame))
+
+      # The pre-gap buffer is finalized as incomplete/discontinuous, with
+      # its raw bytes and segment-relative offsets preserved.
+      incomplete = Enum.find(link_events, &(&1.kind == :incomplete))
+      assert incomplete != nil
+      assert incomplete.raw == ScmRecord.Replay.Record.hex_to_bytes(@part1) |> elem(1)
+      assert {incomplete.offset_start, incomplete.offset_end} == {0, 10}
+      assert :capture_gap_boundary in incomplete.detail
+      assert {:gap_record_id, "gap-1"} in incomplete.detail
+
+      # The finalized event is attributed to the record that fed the buffer,
+      # and the gap marker itself is still surfaced for state invalidation.
+      {:link, fed_record, _} =
+        Enum.find(events, fn
+          {:link, _r, e} -> e.kind == :incomplete
+          _ -> false
+        end)
+
+      assert fed_record.source_id == "part-1"
+      assert Enum.any?(events, &match?({:gap, %Record{source_id: "gap-1"}}, &1))
+
+      # Post-gap bytes start a new segment and stay fully visible: every
+      # byte of part-2 is covered by noise/malformed events, none repaired.
+      post_gap =
+        events
+        |> Enum.drop_while(fn
+          {:gap, _} -> false
+          _ -> true
+        end)
+        |> Enum.flat_map(fn
+          {:link, _r, e} -> [e.raw]
+          _ -> []
+        end)
+        |> IO.iodata_to_binary()
+
+      assert post_gap == ScmRecord.Replay.Record.hex_to_bytes(@part2) |> elem(1)
+    end
+
+    test "an unknown-scope gap finalizes every active direction", %{dir: dir} do
+      events =
+        decode_records(dir, [
+          link_record("pc-part", @part1, "pc_to_cnc", 1000),
+          link_record("cnc-part", @part1, "cnc_to_pc", 1100),
+          gap_record("gap-unknown", "unknown", 1500)
+        ])
+
+      incompletes =
+        for {:link, _r, e} <- events, e.kind == :incomplete do
+          e
+        end
+
+      assert length(incompletes) == 2
+      assert Enum.map(incompletes, & &1.direction) |> Enum.sort() == [:cnc_to_pc, :pc_to_cnc]
+      assert Enum.all?(incompletes, &(:capture_gap_boundary in &1.detail))
+    end
+
+    test "a known-direction gap leaves the other channel's segment intact", %{dir: dir} do
+      events =
+        decode_records(dir, [
+          link_record("pc-part", @part1, "pc_to_cnc", 1000),
+          gap_record("gap-pc", "pc_to_cnc", 1500),
+          link_record("cnc-whole", @whole, "cnc_to_pc", 2000)
+        ])
+
+      # The unaffected channel still completes its frame in its own segment.
+      frame =
+        Enum.find(events, fn
+          {:link, _r, e} -> e.kind == :frame
+          _ -> false
+        end)
+
+      assert frame != nil
+      {:link, _r, frame_event} = frame
+      assert frame_event.direction == :cnc_to_pc
+      assert frame_event.status == :complete
+      refute frame_event.recovery_tainted
+
+      # The gapped channel's buffer was finalized, not bridged.
+      incomplete =
+        Enum.find(events, fn
+          {:link, _r, e} -> e.kind == :incomplete
+          _ -> false
+        end)
+
+      assert incomplete != nil
+      {:link, _r, incomplete_event} = incomplete
+      assert incomplete_event.direction == :pc_to_cnc
+      assert :capture_gap_boundary in incomplete_event.detail
+    end
+
+    test "unknown-direction link records are never concatenated across records", %{dir: dir} do
+      events =
+        decode_records(dir, [
+          link_record("unknown-1", @part1, "unknown", 1000),
+          link_record("unknown-2", @part2, "unknown", 2000)
+        ])
+
+      link_events = for {:link, _r, e} <- events, do: e
+
+      # Continuity between unknown-direction records cannot be established:
+      # no frame may be built from bytes of two different records.
+      refute Enum.any?(link_events, &(&1.kind == :frame))
+
+      incomplete = Enum.find(link_events, &(&1.kind == :incomplete))
+      assert incomplete != nil
+      assert incomplete.raw == ScmRecord.Replay.Record.hex_to_bytes(@part1) |> elem(1)
+    end
+
+    test "without a gap the same halves still complete across the record boundary", %{dir: dir} do
+      events =
+        decode_records(dir, [
+          link_record("part-1", @part1, "pc_to_cnc", 1000),
+          link_record("part-2", @part2, "pc_to_cnc", 2000)
+        ])
+
+      frame =
+        Enum.find(events, fn
+          {:link, _r, e} -> e.kind == :frame
+          _ -> false
+        end)
+
+      assert frame != nil
+      {:link, _r, frame_event} = frame
+      assert frame_event.status == :complete
+      assert frame_event.bcc.pass_mod_250
+    end
+  end
 end

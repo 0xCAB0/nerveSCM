@@ -91,13 +91,27 @@ defmodule ScmRecord.Replay do
   records are pushed through a per-direction candidate link parser; gap
   markers surface as `{:gap, record}` so downstream state can go stale.
   Records with an unhandled layer are surfaced, never silently dropped.
+
+  Capture segmentation (R1): a gap ends the contiguous capture segment of
+  every affected direction — the buffered partial structure is finalized as
+  an `:incomplete` event marked `:capture_gap_boundary`, and subsequent bytes
+  start a new segment with a fresh parser. No frame can be constructed
+  across a gap. A gap of unknown direction affects all active parsers; a
+  gap of known direction affects only that channel. Link records of unknown
+  direction are never concatenated with each other (they may come from
+  different channels): each one is parsed and finalized in isolation.
+
+  Offsets are relative to the direction's current capture segment; the
+  segment and contributing records identify the position in the recording.
   """
   def decode_events(%__MODULE__{records: records}) do
     {events, link_states} =
       Enum.reduce(records, {[], %{}}, fn record, {acc, link_states} ->
         cond do
           record.gap ->
-            {[{:gap, record} | acc], link_states}
+            {closed, link_states} = close_segments_at_gap(link_states, record)
+            # Forward order: finalized segment events, then the gap marker.
+            {[{:gap, record} | Enum.reverse(closed)] ++ acc, link_states}
 
           record.layer == :application ->
             # An absent or empty context map means "no documented object
@@ -114,14 +128,32 @@ defmodule ScmRecord.Replay do
             {[{:application, record, decoded} | acc], link_states}
 
           record.layer == :link ->
-            {parser, _last_record} =
+            entry =
               Map.get(link_states, record.direction) ||
-                {ScmRecord.Protocol.Link.init(direction: record.direction), nil}
+                %{parser: nil, last_record: nil, segment: 0}
 
+            parser = entry.parser || ScmRecord.Protocol.Link.init(direction: record.direction)
             {link_events, parser} = ScmRecord.Protocol.Link.push(parser, record.payload)
-            link_states = Map.put(link_states, record.direction, {parser, record})
+
+            {link_events, parser, segment_bump} =
+              if record.direction == :unknown do
+                # Continuity between unknown-direction records cannot be
+                # established: each record is its own capture segment.
+                {final_events, parser} = ScmRecord.Protocol.Link.finalize(parser)
+                {link_events ++ final_events, nil, 1}
+              else
+                {link_events, parser, 0}
+              end
 
             tagged = Enum.map(link_events, &{:link, record, &1})
+
+            link_states =
+              Map.put(link_states, record.direction, %{
+                parser: parser,
+                last_record: record,
+                segment: entry.segment + segment_bump
+              })
+
             {Enum.reverse(tagged) ++ acc, link_states}
         end
       end)
@@ -131,13 +163,57 @@ defmodule ScmRecord.Replay do
     # event is attributed to the last record of that direction.
     trailing =
       link_states
+      |> Enum.filter(fn {_direction, %{parser: parser}} -> parser != nil end)
       |> Enum.sort_by(fn {direction, _} -> direction end)
-      |> Enum.flat_map(fn {_direction, {parser, last_record}} ->
+      |> Enum.flat_map(fn {_direction, %{parser: parser, last_record: last_record}} ->
         {final_events, _parser} = ScmRecord.Protocol.Link.finalize(parser)
         Enum.map(final_events, &{:link, last_record, &1})
       end)
 
     Enum.reverse(events) ++ trailing
+  end
+
+  # A gap ends the contiguous capture segment of every affected direction.
+  # Buffered partial structures are finalized (never bridged with post-gap
+  # bytes) and marked as discontinuous; the next link record of that
+  # direction starts a fresh parser in a new segment.
+  defp close_segments_at_gap(link_states, gap_record) do
+    affected =
+      case gap_record.direction do
+        :unknown -> Map.keys(link_states)
+        direction -> [direction]
+      end
+
+    Enum.reduce(affected, {[], link_states}, fn direction, {acc, states} ->
+      case Map.get(states, direction) do
+        %{parser: parser, last_record: last_record, segment: segment}
+        when not is_nil(parser) ->
+          {final_events, _parser} = ScmRecord.Protocol.Link.finalize(parser)
+
+          tagged =
+            Enum.map(final_events, fn event ->
+              {:link, last_record,
+               %{
+                 event
+                 | detail:
+                     event.detail ++
+                       [:capture_gap_boundary, {:gap_record_id, gap_record.source_id}]
+               }}
+            end)
+
+          states =
+            Map.put(states, direction, %{
+              parser: nil,
+              last_record: nil,
+              segment: segment + 1
+            })
+
+          {acc ++ tagged, states}
+
+        _ ->
+          {acc, states}
+      end
+    end)
   end
 
   @doc """
