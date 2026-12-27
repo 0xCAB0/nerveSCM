@@ -4,11 +4,22 @@ defmodule ScmRecord.MixProject do
   def project do
     [
       app: :scm_record,
-      version: "0.2.0",
+      version: "0.3.0",
       elixir: "~> 1.19",
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
-      deps: deps()
+      deps: deps(),
+      aliases: aliases(),
+      preferred_cli_env: [regression: :test]
+    ]
+  end
+
+  # One offline synthetic-regression command (Sprint 3A review item):
+  # formatting, warning-free compilation and the full deterministic suite.
+  # No network, device or browser is involved.
+  defp aliases do
+    [
+      regression: ["format --check-formatted", "compile --warnings-as-errors", "test"]
     ]
   end
 

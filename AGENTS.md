@@ -1,40 +1,61 @@
 # Agent instructions — SCM Record 132 TV
 
-Start with the root README.md. This is a new, offline-only Elixir project for a
-specific woodworking CNC. Treat .private/research as the technical reference,
-not as software to execute. The original owner-supplied files and documents
-must remain private and outside Git.
+Start with the root README.md. This is an **implemented** offline-only
+Elixir/Phoenix project (Sprint 3A hardening complete, pending owner
+review) for a specific woodworking CNC: an SCM Record 132 TV with a NUM
+Power 1040W. The pure engine lives in `app/lib/scm_record/`, the
+replay-only LiveView in `app/lib/scm_record_web/`.
 
-## First task
+The owner's private research and evidence stay under `docs/`
+(ignore-by-default; only `docs/decisions.md` and `docs/verification.md`
+are tracked — decision D1). Treat them as the technical reference, never
+as software to execute. `.private/` is git-ignored and holds raw private
+material, including the reserved recorded-analysis source
+`.private/captures/`.
 
-1. Verify the research manifest and read the session, source register and
-   FIRST-SPRINT.md. Inspect the manuals and photos cited in the session.
-2. Generate flake.lock if absent. Verify the BEAM toolchain and record its
-   actual versions. Commit the lock. Never silently update a committed lock.
-3. Create the Mix app at app/ if it does not exist. Use the README's commands.
-   Do not overwrite an existing app or root README.
-4. Implement a small pure replay and decoding library, with ExUnit fixtures
-   derived from the supplied synthetic examples. Keep dependencies at zero
-   until a concrete need is established.
-5. Demonstrate the five fixture cases and the malformed, missing-context,
-   chunking, gap and stale-data behavior in FIRST-SPRINT.md. Run formatting,
-   compilation and tests. Document exact evidence, assumptions and failures.
+## Current state and where to look
 
-## Hard scope boundary
+- `docs/decisions.md` — D1–D14 (Sprints 1–2, reviewed) and the Sprint 3A
+  decisions; `docs/verification.md` — executed evidence and limitations.
+- `sprint3_readiness_review.md` — the independent review that drove
+  Sprint 3A (findings R1–R6, all addressed with regression tests).
+- `app/test/fixtures/` — committed **synthetic/derived** streams only.
+- Run everything from `app/` inside `nix develop` (or direnv):
+  `mix regression` = format check + warning-free compile + full suite.
+  Hex 2.8.0 bootstrap is recorded in the README; never update committed
+  locks silently.
 
-- No live CNC connection, serial port opening, discovery, UART transmission,
-  read requests, write commands, PLC or NC changes, or device configuration.
-- Do not execute legacy binaries, load the Windows driver, start CNC-related
-  network services, or bypass safety mechanisms.
-- Do not commit the owner's documents, raw captures, configuration, or Job
-  designs. Use only synthetic, explicitly labelled project fixtures.
+## Hard scope boundary (unchanged)
+
+- No live CNC connection, serial port opening, discovery, UART
+  transmission, read requests, write commands, PLC or NC changes, or
+  device configuration.
+- Do not execute legacy binaries, load the Windows driver, start
+  CNC-related network services, or bypass safety mechanisms.
+- Do not commit the owner's documents, raw captures, configuration, or
+  Job designs. Use only synthetic, explicitly labelled project fixtures.
+  Real captures belong exclusively in the git-ignored private capture
+  directory with a manifest (see README capture rules).
 - Do not select one BCC algorithm, byte order, address, baud rate or live
-  machine state as confirmed merely because a manual or screenshot suggests it.
-- Do not build a replacement control panel or production deployment in this
-  sprint. A later local read-only viewer must remain clearly marked as replay.
+  machine state as confirmed merely because a manual or screenshot
+  suggests it. D4 and D6–D7 stay unresolved until empirical evidence
+  justifies a documented conclusion.
+- Do not build a replacement control panel or production deployment.
+  The local viewer must remain clearly marked as replay.
 
-Keep domain logic independent of Phoenix, UART and OS-specific code. Prove
-behavior with deterministic tests. Log the evidence and unresolved hypotheses
-without confidential data. Report anything you could not verify rather than
-assuming success. Hardware work requires a separately approved plan and a
-qualified CNC engineer's validation.
+## Working rules
+
+- Keep the existing architecture: pure parser/reducer, OTP replay
+  sessions, Phoenix LiveView presentation. Do not rewrite the app.
+- Keep domain logic independent of Phoenix, UART and OS-specific code
+  (enforced by tests). Prove behavior with deterministic tests; add
+  targeted regressions before behavior changes.
+- Keep dependencies at the reviewed viewer set unless a concrete need is
+  documented and approved.
+- Log evidence, assumptions and unresolved hypotheses in
+  `docs/decisions.md` / `docs/verification.md` without confidential data.
+  Report anything you could not verify rather than assuming success.
+- Sprint 3B (empirical analysis) requires an approved observation plan,
+  the owner's explicit approval and an experienced CNC technician's
+  review. Hardware work requires a separately approved plan and a
+  qualified CNC engineer's validation.

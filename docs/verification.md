@@ -1,9 +1,15 @@
-# Verification — SCM Record 132 TV, sprint 1
+# Verification — SCM Record 132 TV
 
-Evidence log for the first offline milestone. Everything below was actually
+Evidence log for the offline milestones. Everything below was actually
 executed on the development host unless explicitly marked otherwise. Nothing
-in this sprint touched a machine, a serial port, a legacy binary or the
-network.
+in any sprint touched a machine, a serial port, a legacy binary or the
+network (beyond the one-time locked dependency fetch recorded in Sprint 2).
+
+> **Reading note:** the Sprint 1 section describes the project as it was
+> then (74 tests, zero dependencies, empty supervision tree). Those counts
+> and statements are historical; the Sprint 2 and Sprint 3A sections below
+> supersede them (97 and 151 tests respectively, reviewed viewer stack,
+> supervised replay sessions).
 
 **Review status (2026-12-25):** the owner reviewed `docs/decisions.md` and
 approved it with four amendments — D5 (recovery metadata, bounded buffering
@@ -206,3 +212,104 @@ covered by the in-process LiveView tests above.
    for it.
 4. Photographic verification (D12) and a native aarch64 toolchain run
    remain outstanding exactly as before.
+
+## Sprint 3A — capture-ingestion hardening (2026-12-27)
+
+Status: implemented on top of the reviewed Sprint 2 snapshot (9f1bbb0);
+decisions D15–D22 recorded in `docs/decisions.md`, **pending owner review**.
+Driven by the independent readiness review (`sprint3_readiness_review.md`):
+findings R1–R6 addressed with targeted regressions; no redesign, no live
+transport, no machine contact, no legacy binary executed.
+
+### Environment (actual)
+
+| Item | Recorded value |
+|---|---|
+| Date | 2026-12-27 |
+| Host | NixOS, x86_64-linux |
+| Nix | 2.35.6 |
+| Erlang/OTP | 28 [erts-16.4.0.10] |
+| Elixir | 1.19.7 (compiled with Erlang/OTP 28) |
+| Hex bootstrap | 2.8.0 user-level (`mix hex.info`); pinned in README |
+| Locks | `flake.lock` and `app/mix.lock` unchanged this sprint |
+
+### Commands run (repository root / app, inside the locked shell)
+
+```bash
+nix flake check                   # all checks passed (x86_64-linux;
+                                  # aarch64-linux reported incompatible, not checked)
+cd app
+mix deps.get --check-locked       # "All dependencies have been fetched" (lock respected)
+mix regression                    # format --check-formatted + compile --warnings-as-errors
+                                  # + test: 151 tests, 0 failures
+mix test --seed 0 / 31 / 777      # 151 tests, 0 failures each (determinism spot-checks)
+```
+
+`mix regression` is the new one-command offline synthetic regression
+(`preferred_cli_env: :test`). Baseline before the sprint: 97 tests,
+0 failures (reproduced at the start). After: **151 tests, 0 failures**.
+
+### R1–R6 regression mapping
+
+| Finding | Fix (decision) | Regression evidence |
+|---|---|---|
+| R1 gap bridging | D17: gap finalizes affected parsers; new segment; unknown-direction records isolated | `ReplayTest` "R1 capture segmentation": frame halves + gap produce no frame; incomplete marked `:capture_gap_boundary`; unknown-scope vs scoped gaps; unaffected channel continuity; no-gap control |
+| R2 impossible candidate | D16: `frame_eligible?/1` = closure + six-byte header + exactly-one BCC + untainted | `LinkTest` "R2": 0–5-byte bodies ineligible despite passing BCC; both-pass ambiguous; recovery provenance after invalid escape and lying length; segment-scoped taint reset |
+| R3 order/buffering | D15: per-consumer event reversal; `:max_noise_bytes` flush; BCC-byte bound | `LinkTest` "R3": noise+control absolute order; exact byte coverage, ascending non-overlapping offsets; 100-byte noise run flushes deterministically across every split; BCC bound oversized + exact-bound |
+| R4 importer contract | D18: version pin, pre-conversion bounds, unique ids, gap purity, recorded bases | `ReplayTest` "R4 strict import contract": every rejection path with actionable errors; leading-zero hex; SHA-256 immutability of the source file |
+| R5 attribution/stats | D19: source spans; capture-order trailing; qualifying vs all-candidate stats | `ReplayTest` "R5": multi-record span with time range; untimed nil range; post-gap segment ids; trailing capture order. `LinkTest` seven-category summary accounting. LiveView span/statistics rendering |
+| R6 evidence gates | D20: pairing evidence, negative mapping, truncation/trailing, session scoping, multi-session constraint, `observe/2` | `ApplicationTest`/`StateTest`/`ReplayTest` R6 suites: provisional vs evidenced correlation; truncated prefixes; trailing-data gating; session-wide negative invalidation; scoped gap/annotation notes; constrained cross-session values; end-to-end negative/provisional paths |
+
+Additional Sprint 3A coverage: `ScmRecord.CaptureTest` (manifest validation,
+read-only import, hash/size tamper detection, recorded-origin and session
+matching, selector exclusion of recorded streams), LiveView pagination and
+`:max_session_events` bounds, synchronous `stop_session`.
+
+### Local smoke (dev server, loopback only)
+
+`cd app && mix phx.server`, then:
+
+```text
+GET /observer            -> 200 (contains "REPLAY ONLY — NOT CONNECTED TO ANY MACHINE")
+GET /                    -> 200
+GET /assets/app.css      -> 200
+fixture options rendered: stream-application, stream-damaged, stream-link
+listening socket: LISTEN 127.0.0.1:4100 (loopback only, verified with ss)
+server stopped afterwards; port 4100 closed
+```
+
+Interactive behaviour is covered by the in-process LiveView tests (including
+the new pagination tests). **No real browser was executed** — a human should
+open `http://127.0.0.1:4100/observer` once on the NixOS host to confirm
+client-side interactivity, as in Sprint 2.
+
+### Privacy handling this sprint
+
+- The review document arrived pasted together with unrelated private
+  ChatGPT session data (including an access token). The raw paste was moved
+  to `.private/sprint3_review_raw_paste.txt` (git-ignored, verified with
+  `git check-ignore`); only the sanitized review text was committed
+  (`sprint3_readiness_review.md`). The exposed token should be considered
+  compromised and rotated by its owner.
+- All new test material is constructed synthetic data in temporary
+  directories; committed fixtures remain synthetic/derived only
+  (`PrivacyTest` still passes). No real capture exists or was staged.
+- `git status --untracked-files=all` reviewed before each commit: no owner
+  documents, captures or private paths staged.
+
+### Sprint 3A limitations / outstanding
+
+1. **No real recording analyzed.** The exit gate's empirical branch is
+   explicitly blocked on capture availability and an approved observation
+   plan (Sprint 3B). The protocol is still not validated; D4/D6–D7 open.
+2. **No real browser demonstration** (in-process LiveView tests + HTTP
+   smoke only); **no native aarch64 run** — both remain owner/host work.
+3. One transient suite failure was observed once early in the sprint
+   (session stop/list race); `stop_session` was made synchronous (D22) and
+   the failure has not reproduced across all subsequent runs and seeds.
+4. Sprint 3A commits are **unsigned**: the host SSH signing agent refused
+   operations; the existing history is unsigned as well. Owner to decide
+   whether to re-sign; no history was rewritten.
+5. The small-capture importer bounds (4 MiB / 10 000 records / 512-byte
+   payloads / 50 000 events per session) are deliberate; larger captures
+   need a streaming importer with measured justification.

@@ -1,9 +1,17 @@
-# Decisions — SCM Record 132 TV, sprint 1
+# Decisions — SCM Record 132 TV
 
 Engineering decisions for the offline replay/decoder library, with their
 evidence. Anything not verified is recorded as open, never as assumed fact.
 Source locators are document IDs and page numbers; the private evidence
 package itself stays outside version control.
+
+> **Reading note (Sprint 3A):** the Sprint 1 sections below describe the
+> project as it was then (empty app, zero dependencies, trust gate named
+> `frame_trusted?`). Statements superseded by later work are marked in the
+> Sprint 2 and Sprint 3A sections: D3's zero-dependency rule was superseded
+> by D13's reviewed viewer stack; D5's trust gate was renamed and tightened
+> by D16; D10's deferral was fulfilled by D14. The original text is kept
+> unaltered as the historical record.
 
 ## Review record (2026-12-25)
 
@@ -95,6 +103,129 @@ framework-independent.
   parser errors and recovery (length-mismatched frame whose BCC still passes
   modulo 250, invalid escape, trailing truncation). Labelled synthetic like
   all other fixtures.
+
+## Sprint 3A decisions (2026-12-27) — implemented, pending owner review
+
+The independent readiness review (`sprint3_readiness_review.md`, snapshot
+9f1bbb0) gave a conditional GO for Sprint 3A hardening. Findings R1–R6
+were addressed with targeted regression tests; the architecture was not
+redesigned. D4 and D6–D7 remain unresolved: nothing here validates the
+installation's protocol.
+
+### D15 · R3 — emission order, bounded noise, BCC-byte bound
+
+`Link.push/2` prepends each byte consumer's events reversed *individually*
+(`Enum.reverse(events) ++ acc`); previously a multi-event consumer (noise
+flush + control byte) came out backwards. Unclassified noise flushes
+deterministically every `:max_noise_bytes` (default 1024) — content-based,
+chunk-invariant. The frame bound is rechecked when the closing BCC byte is
+appended: total raw size including BCC must fit `:max_frame_bytes`.
+Regressions assert absolute stream order, exact byte coverage with
+ascending non-overlapping offsets, bounded flushes across every split,
+and both BCC-bound cases. One pre-existing test relied on the unchecked
+BCC append (a 21-byte "clean" frame under a 20-byte bound) and was updated
+to use a recovery frame that fits the bound.
+
+### D16 · R2 — candidate eligibility, not trust; recovery taint
+
+`frame_trusted?/1` is renamed `frame_eligible?/1` and documented as
+**candidate eligibility** (supersedes D5's gate name). Eligible = closed
+with agreeing declared length + interpretable six-byte header (empty/1–5
+byte bodies never eligible, even with self-consistent BCC) + **exactly
+one** BCC hypothesis passes (both-pass is ambiguous) + not
+recovery-tainted. Damage (malformed/oversized structures, length-mismatched
+frames) taints the rest of the capture segment: later candidates carry
+`recovery_tainted` provenance and stay out of qualified observations until
+independently corroborated. The taint is segment-scoped (gap or finalize
+starts clean). Noise alone does not taint: it is classified as outside any
+recognized structure without sync loss.
+
+### D17 · R1 — gaps end capture segments
+
+A gap marker finalizes the affected direction parsers: buffered partial
+structures surface as `:incomplete` events marked `:capture_gap_boundary`
+with the gap record id; post-gap bytes start a fresh parser in a new
+segment. No frame spans a gap. Unknown-direction gaps finalize all active
+parsers; known-direction gaps affect only that channel. Unknown-direction
+link records are parsed in isolation (each record its own segment):
+continuity between possibly different channels is never assumed. Offsets
+are segment-relative; the source span (D19) identifies capture position.
+
+### D18 · R4 — strict versioned import contract
+
+`Replay.load_stream/1` enforces: file ≤ 4 MiB (stat before read), schema
+version exactly 1, ≤ 10 000 records, unique `source_id`s, non-map
+documents/records rejected with actionable errors. Hex payload bounds are
+checked on the digit count before conversion; conversion is byte-pair at
+a time (no large intermediate integer). Gap flags must be boolean and gap
+markers must carry no payload. Recorded streams require a capture session
+identity; recorded records require provenance and explicit
+`direction_basis`/`time_basis` (`measured`/`inferred`) when direction/time
+are stated — unknown stays unknown and needs no basis. Session/label/source
+metadata strictly validated. This is an intentionally limited small-capture
+importer; larger captures need a streaming importer with measured
+justification. Loading never modifies the file (SHA-256 regression).
+
+### D19 · R5 — source spans and two-level statistics
+
+Every link event carries `source_span`: capture session, segment,
+direction, offsets, **all contributing record ids** and their known time
+range (nil when untimed). A frame spanning records is attributed to every
+feeder, not only the completer. Trailing end-of-stream events follow the
+file position of their last contributing record (capture order), not
+alphabetical direction order; the UI labels emission order vs capture
+position. `Link.summarize/1` keeps all-closed-candidate diagnostics and
+adds `qualifying` (closed, length-agreeing, six-byte header, untainted):
+mod-250-only / mod-256-only / both / neither / eligible counts, plus
+mutually exclusive primary exclusion reasons (length mismatch, undersized
+header, recovery taint, failed BCC, ambiguous both-pass). No winner between
+the hypotheses is ever selected (D4 unchanged).
+
+### D20 · R6 — correlation evidence and session-scoped state
+
+Correlation requires pairing evidence: a documented manual example (the
+book prints request/reply together) or a trace-backed `request_ref`. Any
+other supplied context is `:provisional` — never displayed, recorded for
+review only. Negative answers map end-to-end: evidenced pairing with
+segment 181 invalidates `:programme_number`; unknown scope withdraws the
+session's displayed values (`:all`). One-byte prefixes of known reply
+codes (and unit-status missing its mask) are `:incomplete`, not
+`:unsupported`; a lone 0xFD remains a complete negative answer. Unexpected
+trailing bytes after the modelled single word make the fragment
+non-displayable (`:unsupported`), value kept as diagnostic. Gap notes and
+`note_current` annotations are session-scoped. **Combined multi-session
+state is not supported**: a value event from another identified session
+never overwrites a key; it is annotated and kept in history — use one
+reducer/observer per session. `ScmRecord.observe/2` accepts `:session` and
+attaches it consistently with the path API and the Observer.
+
+### D21 · Private capture manifest, read-only import, synthetic-only selector
+
+`ScmRecord.Capture.Manifest` (schema 1) keeps configured vs measured line
+settings strictly apart, with acquisition tool/version, direction mapping,
+timebase (unknown stays unknown), loss indicators and separately
+timestamped operator observations with privacy-safe ids.
+`ScmRecord.Capture.import/1` verifies the raw source size + SHA-256
+read-only, loads the derived stream under D18, and requires recorded
+origin plus session identity equal to the capture id. The private capture
+directory (default `.private/captures`, git-ignored) is the distinct
+recorded-analysis source; `Fixtures.available/1` now excludes recorded
+streams so the synthetic selector can never open real captures. Replay
+sessions reject timelines over `:max_session_events` (default 50 000); the
+LiveView timeline paginates 50 rows per page (view-only navigation).
+
+### D22 · Reproducibility and robustness notes
+
+- Hex bootstrap pinned in README/verification: **Hex 2.8.0** installed
+  user-level (`mix local.hex 2.8.0 --force`); Nix-bundled 2.7.0 is
+  incompatible with Elixir 1.19.7. `mix deps.get --check-locked` passes.
+- `mix regression` alias = format check + warning-free compile + full
+  suite: the offline synthetic-regression command.
+- `Observer.stop_session/1` is synchronous (waits for process exit and
+  registry deregistration), fixing an observed stop/list race.
+- Sprint 3A commits are unsigned: the host SSH signing agent refused
+  operations during this sprint, and the entire existing history is
+  unsigned. Flagged for the owner; no history was rewritten.
 
 ## D1 · Private material location
 
