@@ -328,8 +328,11 @@ defmodule ScmRecord.Replay do
   An uncorrelated read-object reply cannot establish which object it
   describes, so it is routed with key `:all` — the reducer withdraws every
   observation dependent on the same communication session instead of keeping
-  a previous one as current. Link events are diagnostic only and never
-  become state; a future routing of link frames into state must pass
+  a previous one as current. Negative answers are mapped the same way:
+  evidenced pairing with the modelled segment invalidates that key; an
+  uncorrelated negative answer withdraws the session's displayed values.
+  Link events are diagnostic only and never become state; a future routing
+  of link frames into state must pass
   `ScmRecord.Protocol.Link.frame_eligible?/1` first.
 
   `opts` accepts `:session` (the communication session identity, normally
@@ -403,6 +406,22 @@ defmodule ScmRecord.Replay do
          values: values
        }) do
     {:unit_status, Map.get(values, :status)}
+  end
+
+  # A negative answer to the modelled current-programme request (segment
+  # 181, 938914 p. 24) invalidates that key — but only when the pairing is
+  # evidenced. Without verified correlation the failed request's object is
+  # unknown, so the whole session's displayed observations are withdrawn.
+  defp observation_target(%ScmRecord.Protocol.Application.Decoded{
+         kind: :negative_answer,
+         correlation: :correlated,
+         values: %{family_decimal: 181}
+       }) do
+    {:programme_number, nil}
+  end
+
+  defp observation_target(%ScmRecord.Protocol.Application.Decoded{kind: :negative_answer}) do
+    {:all, nil}
   end
 
   defp observation_target(_decoded), do: {nil, nil}

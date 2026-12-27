@@ -57,10 +57,19 @@ defmodule ScmRecord.State do
       sessions are untouched;
     * an incomplete fragment changes nothing;
     * a negative answer makes the key unknown with an explanatory note,
-      scoped to the same session;
+      scoped to the same session; a negative answer of unknown scope
+      (key `:all`) withdraws the session's displayed observations;
+    * a displayable value whose correlation is only `:provisional` (a
+      supplied context without trace-backed pairing evidence) is never
+      promoted to display — it is recorded for review only;
     * a gap marker marks the affected session's displayed observations
       `:stale`, keeping the value and its last reliable timestamp as
-      history.
+      history. Gap and annotation notes are scoped to the affected session.
+
+  **Combined multi-session state is not supported** (R6 decision): a value
+  event from another identified communication session never overwrites a
+  key owned by a different session; it is annotated and kept in history.
+  Use one reducer/observer per session.
 
   **Last-known values are preserved separately from current values**: every
   displayed value is also stored in a last-known record, and a withdrawal or
@@ -138,21 +147,54 @@ defmodule ScmRecord.State do
 
   defp transition(state, %Event{kind: :value, quality: quality, correlation: correlation} = event)
        when quality in @displayable and correlation == :correlated do
-    observation = %Observation{
-      key: event.key,
-      value: event.value,
-      quality: quality,
-      time_us: event.time_us,
-      source: event.source,
-      byte_order: event.byte_order,
-      session: event.session,
-      notes: [assumption_note(event) | event.notes]
-    }
+    case Map.get(state.observations, event.key) do
+      # Combined multi-session state is not supported (R6 decision): a value
+      # event from another identified communication session never overwrites
+      # this key. Use one observer/reducer per session. The event stays in
+      # history for review.
+      %Observation{session: other} = previous
+      when not is_nil(other) and not is_nil(event.session) and other != event.session ->
+        note =
+          "value event from communication session #{inspect(event.session)} not applied: " <>
+            "this key belongs to session #{inspect(other)}; combined multi-session state " <>
+            "is unsupported, use per-session observers"
 
-    state
-    |> Map.update!(:observations, &Map.put(&1, event.key, observation))
-    |> Map.update!(:last_known, &Map.put(&1, event.key, observation))
-    |> maybe_advance_reliable_time(event)
+        updated = %Observation{previous | notes: previous.notes ++ [note]}
+        %{state | observations: Map.put(state.observations, event.key, updated)}
+
+      _ ->
+        observation = %Observation{
+          key: event.key,
+          value: event.value,
+          quality: quality,
+          time_us: event.time_us,
+          source: event.source,
+          byte_order: event.byte_order,
+          session: event.session,
+          notes: [assumption_note(event) | event.notes]
+        }
+
+        state
+        |> Map.update!(:observations, &Map.put(&1, event.key, observation))
+        |> Map.update!(:last_known, &Map.put(&1, event.key, observation))
+        |> maybe_advance_reliable_time(event)
+    end
+  end
+
+  # A displayable value whose correlation is only provisional (a supplied
+  # context without trace-backed pairing evidence) is never promoted to
+  # display (R6): it is recorded for review on the current observation.
+  defp transition(
+         state,
+         %Event{kind: :value, quality: quality, correlation: :provisional} = event
+       )
+       when quality in @displayable do
+    note_current(
+      state,
+      event,
+      "provisional correlation: context supplied without trace-backed request/reply " <>
+        "pairing evidence; value not displayed"
+    )
   end
 
   # A generic reply whose object cannot be identified: scope unknown, so
@@ -165,6 +207,10 @@ defmodule ScmRecord.State do
 
   defp transition(state, %Event{kind: :value, quality: :unknown_context} = event) do
     invalidate(state, event, "uncorrelated reply: the object it describes is unknown")
+  end
+
+  defp transition(state, %Event{kind: :value, quality: :negative, key: :all} = event) do
+    invalidate_session(state, event, "negative answer: the request was not fulfilled")
   end
 
   defp transition(state, %Event{kind: :value, quality: :negative} = event) do
@@ -220,7 +266,11 @@ defmodule ScmRecord.State do
     end
   end
 
-  defp invalidate_session(state, event) do
+  defp invalidate_session(
+         state,
+         event,
+         reason \\ "uncorrelated reply: the object it describes is unknown"
+       ) do
     observations =
       Map.new(state.observations, fn
         {key, %Observation{quality: quality, session: session} = obs}
@@ -234,8 +284,7 @@ defmodule ScmRecord.State do
             byte_order: obs.byte_order,
             session: obs.session,
             notes: [
-              "uncorrelated reply: the object it describes is unknown; the earlier " <>
-                "value is withdrawn from display and preserved as last-known"
+              "#{reason}; the earlier value is withdrawn from display and preserved as last-known"
             ]
           }
 
@@ -250,11 +299,13 @@ defmodule ScmRecord.State do
 
   defp note_current(state, event, note) do
     case Map.get(state.observations, event.key) do
-      %Observation{} = observation ->
+      # Annotations are session-scoped too: an event from another
+      # communication session never touches this observation (R6).
+      %Observation{session: session} = observation when session == event.session ->
         updated = %Observation{observation | notes: observation.notes ++ [note]}
         %{state | observations: Map.put(state.observations, event.key, updated)}
 
-      nil ->
+      _ ->
         state
     end
   end
@@ -269,15 +320,20 @@ defmodule ScmRecord.State do
 
   defp maybe_advance_reliable_time(state, _event), do: state
 
-  defp note_gap(state, _event) do
+  defp note_gap(state, event) do
     note =
       "recording gap: observations of this communication session marked stale; " <>
         "no fresh sample is invented"
 
+    # The gap note is scoped to the affected session: observations of other
+    # sessions are not annotated (R6).
     observations =
       Map.new(state.observations, fn
-        {key, %Observation{} = obs} ->
+        {key, %Observation{session: session} = obs} when session == event.session ->
           {key, %Observation{obs | notes: [note | obs.notes]}}
+
+        {key, obs} ->
+          {key, obs}
       end)
 
     %{state | observations: observations}

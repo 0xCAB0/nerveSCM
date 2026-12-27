@@ -834,4 +834,101 @@ defmodule ScmRecord.ReplayTest do
       assert cnc_event.source_span.record_ids == ["cnc-second"]
     end
   end
+
+  describe "R6 evidence gates end-to-end (temporary files)" do
+    setup do
+      dir = Path.join(System.tmp_dir!(), "scm-record-test-#{System.unique_integer()}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      %{dir: dir}
+    end
+
+    @example_context %{
+      "family_decimal" => 181,
+      "word_order" => "little",
+      "example" => "Read current programme number"
+    }
+
+    defp r6_example_record do
+      r4_record(%{
+        "source_id" => "example-18",
+        "origin" => "derived",
+        "context" => @example_context,
+        "source" => "938914.pdf p. 18"
+      })
+    end
+
+    defp r6_observe(dir, records) do
+      path = r4_write(dir, r4_stream(records, %{"session" => "r6-replay"}))
+      {:ok, stream} = Replay.load_stream(path)
+      decoded = Replay.decode_events(stream)
+      state = ScmRecord.observe(decoded, session: stream.session_id)
+      {decoded, state}
+    end
+
+    test "a correlated negative answer invalidates the modelled key end-to-end", %{dir: dir} do
+      {_decoded, state} =
+        r6_observe(dir, [
+          r6_example_record(),
+          r4_record(%{
+            "source_id" => "negative-1",
+            "hex" => "FD",
+            "context" => @example_context,
+            "source" => "constructed negative answer to the p. 18 example request"
+          })
+        ])
+
+      observation = ScmRecord.State.fetch(state, :programme_number)
+      assert observation.quality == :unknown
+      assert observation.value == nil
+      assert Enum.any?(observation.notes, &String.contains?(&1, "negative answer"))
+      assert observation.session == "r6-replay"
+
+      # The earlier illustrative 83 survives only as last-known.
+      assert ScmRecord.State.fetch_last_known(state, :programme_number).value == 83
+    end
+
+    test "an uncorrelated negative answer withdraws the session's displayed values", %{dir: dir} do
+      {_decoded, state} =
+        r6_observe(dir, [
+          r6_example_record(),
+          r4_record(%{"source_id" => "negative-2", "hex" => "FD"})
+        ])
+
+      observation = ScmRecord.State.fetch(state, :programme_number)
+      assert observation.quality == :unknown
+      assert observation.value == nil
+      assert Enum.any?(observation.notes, &String.contains?(&1, "negative answer"))
+    end
+
+    test "a provisional context never displays a value end-to-end", %{dir: dir} do
+      annotated = Map.delete(@example_context, "example")
+
+      {_decoded, state} =
+        r6_observe(dir, [
+          r4_record(%{
+            "source_id" => "annotated-1",
+            "context" => annotated,
+            "source" => "constructed: context supplied without pairing evidence"
+          })
+        ])
+
+      observation = ScmRecord.State.fetch(state, :programme_number)
+      assert observation.quality == :unknown
+      assert observation.value == nil
+    end
+
+    test "observe/2 attaches the session to events derived from decoded tuples", %{dir: dir} do
+      path = r4_write(dir, r4_stream([r6_example_record()], %{"session" => "r6-session"}))
+      {:ok, stream} = Replay.load_stream(path)
+      decoded = Replay.decode_events(stream)
+
+      state = ScmRecord.observe(decoded, session: "r6-session")
+      assert ScmRecord.State.fetch(state, :programme_number).session == "r6-session"
+
+      # Without the option the session stays honestly nil (anonymous fold).
+      anonymous = ScmRecord.observe(decoded)
+      assert ScmRecord.State.fetch(anonymous, :programme_number).session == nil
+    end
+  end
 end

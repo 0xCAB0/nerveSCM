@@ -44,11 +44,41 @@ defmodule ScmRecord.Observer do
     end
   end
 
-  @doc "Stops the session registered under `id`. Returns `{:error, :no_session}` if absent."
+  @doc """
+  Stops the session registered under `id`. Returns `{:error, :no_session}`
+  if absent. Synchronous: it waits for the process to exit and for the
+  registry entry to disappear, so callers never observe a half-stopped
+  session.
+  """
   def stop_session(id) when is_binary(id) do
     case Registry.lookup(@registry, id) do
-      [{pid, _}] -> DynamicSupervisor.terminate_child(__MODULE__, pid)
-      [] -> {:error, :no_session}
+      [{pid, _}] ->
+        ref = Process.monitor(pid)
+        _ = DynamicSupervisor.terminate_child(__MODULE__, pid)
+
+        receive do
+          {:DOWN, ^ref, :process, ^pid, _reason} -> wait_deregistered(id, 100)
+        after
+          5_000 -> {:error, :stop_timeout}
+        end
+
+      [] ->
+        {:error, :no_session}
+    end
+  end
+
+  # The registry removes entries asynchronously on DOWN; wait (bounded)
+  # until the id is actually gone.
+  defp wait_deregistered(_id, 0), do: {:error, :deregistration_timeout}
+
+  defp wait_deregistered(id, attempts) do
+    case Registry.lookup(@registry, id) do
+      [] ->
+        :ok
+
+      _ ->
+        Process.sleep(1)
+        wait_deregistered(id, attempts - 1)
     end
   end
 

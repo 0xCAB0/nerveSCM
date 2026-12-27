@@ -25,20 +25,29 @@ defmodule ScmRecord do
   alias ScmRecord.{Replay, State}
 
   @doc """
-  The full offline pipeline over one replay file:
+  The offline pipeline. Over one replay file:
 
       {:ok, stream} = ScmRecord.load_stream(path)
       events        = ScmRecord.decode_events(stream)   # tagged, provenance kept
-      state         = ScmRecord.observe(events)        # pure reducer
+      state         = ScmRecord.observe(events, session: stream.session_id)
 
-  `observe/1` accepts either a loaded stream's decoded events (tuples from
-  `decode_events/1`) or already-qualified `ScmRecord.State.Event`s, and
-  folds them into a fresh `ScmRecord.State`. There is also `observe/1` with
-  a file path via `ScmRecord.observe(path) -> {:ok, events, state}`. All
-  variants read local files and compute; nothing touches a device, a port
-  or the network.
+  or directly `ScmRecord.observe(path) -> {:ok, events, state}`.
+
+  `observe/2` also accepts a list of decoded stream events (tuples from
+  `decode_events/1`) or already-qualified `ScmRecord.State.Event`s and folds
+  them into a fresh `ScmRecord.State`. All variants read local files and
+  compute; nothing touches a device, a port or the network.
+
+  `opts` accepts `:session` — the communication session identity (normally
+  the loaded stream's `:session_id`). It is attached to every state event
+  derived from decoded tuples so invalidation stays session-scoped, exactly
+  as in the path-based variant and the Observer. Pass it whenever the
+  stream has an identity; `nil` is only honest for anonymous synthetic
+  streams.
   """
-  def observe(path) when is_binary(path) do
+  def observe(stream_events, opts \\ [])
+
+  def observe(path, _opts) when is_binary(path) do
     with {:ok, stream} <- Replay.load_stream(path) do
       decoded = Replay.decode_events(stream)
 
@@ -49,23 +58,24 @@ defmodule ScmRecord do
     end
   end
 
-  @doc "Loads a validated replay stream (see `ScmRecord.Replay.load_stream/1`)."
-  defdelegate load_stream(path), to: Replay
+  def observe(stream_events, opts) when is_list(stream_events) do
+    session = Keyword.get(opts, :session)
 
-  @doc "Decodes a loaded stream into provenance-tagged events."
-  defdelegate decode_events(stream), to: Replay
-
-  def observe(stream_events) when is_list(stream_events) do
     Enum.reduce(stream_events, State.new(), fn
       %State.Event{} = event, state ->
         State.apply_event(state, event)
 
       other, state when is_tuple(other) ->
         # Full output of decode_events/1: {tag, record, decoded}.
-        case Replay.to_state_events([other]) do
-          [event] -> State.apply_event(state, event)
-          [] -> state
-        end
+        [other]
+        |> Replay.to_state_events(session: session)
+        |> Enum.reduce(state, &State.apply_event(&2, &1))
     end)
   end
+
+  @doc "Loads a validated replay stream (see `ScmRecord.Replay.load_stream/1`)."
+  defdelegate load_stream(path), to: Replay
+
+  @doc "Decodes a loaded stream into provenance-tagged events."
+  defdelegate decode_events(stream), to: Replay
 end

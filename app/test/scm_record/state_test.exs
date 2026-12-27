@@ -281,4 +281,102 @@ defmodule ScmRecord.StateTest do
     assert observation.value == nil
     assert observation.notes != []
   end
+
+  # -- R6 regressions: evidence gates and session scoping ---------------------
+
+  test "R6: a negative answer of unknown scope withdraws the whole session" do
+    state =
+      State.new()
+      |> State.apply_event(value_event(session: "replay-A"))
+      |> State.apply_event(
+        value_event(session: "replay-B", key: :unit_status, value: %{halt: false})
+      )
+      |> State.apply_event(
+        value_event(
+          quality: :negative,
+          correlation: :uncorrelated,
+          value: nil,
+          key: :all,
+          session: "replay-A"
+        )
+      )
+
+    withdrawn = State.fetch(state, :programme_number)
+    assert withdrawn.quality == :unknown
+    assert withdrawn.value == nil
+    assert Enum.any?(withdrawn.notes, &String.contains?(&1, "negative answer"))
+
+    # The other session's observation is untouched.
+    assert State.fetch(state, :unit_status).quality == :decoded
+
+    # Last-known survives for review.
+    assert State.fetch_last_known(state, :programme_number).value == 83
+  end
+
+  test "R6: gap notes are scoped to the affected session" do
+    state =
+      State.new()
+      |> State.apply_event(value_event(session: "replay-A"))
+      |> State.apply_event(
+        value_event(session: "replay-B", key: :unit_status, value: %{halt: false})
+      )
+      |> State.apply_event(%Event{kind: :gap, session: "replay-A"})
+
+    a_notes = State.fetch(state, :programme_number).notes
+    b_notes = State.fetch(state, :unit_status).notes
+
+    assert Enum.any?(a_notes, &String.contains?(&1, "recording gap"))
+    refute Enum.any?(b_notes, &String.contains?(&1, "recording gap"))
+  end
+
+  test "R6: annotations from another session never touch an observation" do
+    state =
+      State.new()
+      |> State.apply_event(value_event(session: "replay-A"))
+      |> State.apply_event(value_event(quality: :incomplete, value: nil, session: "replay-B"))
+
+    observation = State.fetch(state, :programme_number)
+    assert observation.value == 83
+    refute Enum.any?(observation.notes, &String.contains?(&1, "incomplete fragment"))
+  end
+
+  test "R6: combined multi-session state is constrained, never silently merged" do
+    state =
+      State.new()
+      |> State.apply_event(value_event(session: "replay-A"))
+      |> State.apply_event(value_event(session: "replay-B", value: 99))
+
+    observation = State.fetch(state, :programme_number)
+
+    # Session A's value is not overwritten by session B's traffic.
+    assert observation.value == 83
+    assert observation.session == "replay-A"
+    assert Enum.any?(observation.notes, &String.contains?(&1, "combined multi-session state"))
+
+    # The rejected event is still in history for review.
+    assert length(state.history) == 2
+
+    # Last-known is not updated by the rejected event either.
+    assert State.fetch_last_known(state, :programme_number).value == 83
+  end
+
+  test "R6: provisional correlation is never promoted to display" do
+    state =
+      State.new()
+      |> State.apply_event(value_event(correlation: :provisional))
+
+    observation = State.fetch(state, :programme_number)
+    assert observation.quality == :unknown
+    assert observation.value == nil
+
+    # With a prior displayed value, the provisional event only annotates.
+    state =
+      State.new()
+      |> State.apply_event(value_event())
+      |> State.apply_event(value_event(correlation: :provisional, value: 99))
+
+    observation = State.fetch(state, :programme_number)
+    assert observation.value == 83
+    assert Enum.any?(observation.notes, &String.contains?(&1, "provisional correlation"))
+  end
 end

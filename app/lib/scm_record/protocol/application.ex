@@ -14,10 +14,13 @@ defmodule ScmRecord.Protocol.Application.Decoded do
     * `:negative`       — a negative answer (0xFD, 938914 p. 17).
     * `:unsupported`    — a recognized-but-unmodelled reply; bytes kept raw.
 
-  `:correlation` is `:correlated` (the reply is paired with a documented
-  request context), `:uncorrelated` (a generic reply that cannot establish
-  its object) or `:unsolicited` (data that may arrive without a prior
-  application question, 938914 pp. 13, 27 — kept separate from pairing).
+  `:correlation` is `:correlated` only when the pairing is evidenced: either
+  a documented manual example (the book prints the request and reply
+  together) or a trace-backed `request_ref` to the request record. A
+  supplied context map without such evidence is `:provisional` — an
+  annotation, never a verified wire association. `:uncorrelated` means no
+  context at all; `:unsolicited` marks data that may arrive without a prior
+  application question (938914 pp. 13, 27 — kept separate from pairing).
 
   `:assumptions` records every explicit assumption (e.g. word order).
   `:raw` always keeps the original bytes, including anything unmodelled.
@@ -99,7 +102,14 @@ defmodule ScmRecord.Protocol.Application do
     * `"word_order"`     — `"little"` or `"big"`, an explicit assumption;
     * `"end_of_input"`  — whether more bytes can still arrive;
     * `"example"`       — present when the context is a documented manual
-                           example rather than machine data.
+                           example rather than machine data (the manual
+                           prints the request/reply pair together);
+    * `"request_ref"`   — trace-backed reference to the request record this
+                           reply answers (record id + source locator).
+
+  Only `"example"` or `"request_ref"` evidence establishes `:correlated`;
+  any other context map yields `:provisional` correlation (R6): a supplied
+  annotation is never equated with a verified wire request/reply pairing.
 
   `opts` accepts `:provenance` (a document ID and page locator).
   """
@@ -114,19 +124,28 @@ defmodule ScmRecord.Protocol.Application do
         decode_read_object(specific, rest, context, provenance)
 
       <<@negative, rest::binary>> ->
-        %Decoded{
+        provisional_note(%Decoded{
           kind: :negative_answer,
           quality: :negative,
           correlation: correlation(context),
           reply_code: @negative,
-          values: %{negative: true},
+          values: negative_values(context),
           raw: rest,
           provenance: provenance,
           notes: ["negative answer code 0xFD (938914 §4.1.1 p. 17)"]
-        }
+        })
 
       <<@unit_status, status, mask, rest::binary>> ->
         decode_unit_status(status, mask, rest, context, provenance, end_of_input?)
+
+      # A one-byte prefix of a known reply code (or a unit-status reply
+      # missing its mask byte) is truncated, not unsupported: more bytes
+      # may still arrive, and nothing is invented.
+      <<code>> when code in [@read_object_positive, @unit_status] ->
+        truncated_reply(code, <<>>, provenance)
+
+      <<@unit_status, _status>> ->
+        truncated_reply(@unit_status, <<>>, provenance)
 
       <<other, rest::binary>> ->
         %Decoded{
@@ -157,8 +176,58 @@ defmodule ScmRecord.Protocol.Application do
   defp context_end_of_input?(%{"end_of_input" => v}) when is_boolean(v), do: v
   defp context_end_of_input?(_), do: false
 
+  # R6 correlation gate: a supplied context map is not by itself evidence
+  # of a wire request/reply association. Only a documented manual example
+  # (the book prints the pair together) or a trace-backed request reference
+  # establishes :correlated; anything else stays :provisional.
   defp correlation(nil), do: :uncorrelated
-  defp correlation(_context), do: :correlated
+
+  defp correlation(context) do
+    if pairing_evidence?(context), do: :correlated, else: :provisional
+  end
+
+  defp pairing_evidence?(%{"example" => example}) when is_binary(example), do: true
+  defp pairing_evidence?(%{example: example}) when is_binary(example), do: true
+  defp pairing_evidence?(%{"request_ref" => ref}) when is_binary(ref) and ref != "", do: true
+  defp pairing_evidence?(%{request_ref: ref}) when is_binary(ref) and ref != "", do: true
+  defp pairing_evidence?(_), do: false
+
+  defp provisional_note(%Decoded{correlation: :provisional} = decoded) do
+    %{
+      decoded
+      | notes:
+          decoded.notes ++
+            [
+              "provisional correlation: context supplied without trace-backed " <>
+                "request/reply pairing evidence (no documented example or request_ref)"
+            ]
+    }
+  end
+
+  defp provisional_note(%Decoded{} = decoded), do: decoded
+
+  defp negative_values(context) do
+    case family_of(context) do
+      nil -> %{negative: true}
+      family -> %{negative: true, family_decimal: family}
+    end
+  end
+
+  defp truncated_reply(code, raw, provenance) do
+    %Decoded{
+      kind: {:truncated_reply, code},
+      quality: :incomplete,
+      correlation: :uncorrelated,
+      reply_code: code,
+      values: %{},
+      raw: raw,
+      provenance: provenance,
+      notes: [
+        "fragment is a prefix of known reply code 0x#{Integer.to_string(code, 16)}; " <>
+          "more bytes may arrive, nothing is invented"
+      ]
+    }
+  end
 
   defp decode_read_object(_specific, data, nil, provenance) do
     %Decoded{
@@ -185,22 +254,22 @@ defmodule ScmRecord.Protocol.Application do
         decode_current_programme(specific, data, context, provenance)
 
       family == nil ->
-        %Decoded{
+        provisional_note(%Decoded{
           kind: :read_object_positive,
           quality: :unknown_context,
-          correlation: :correlated,
+          correlation: correlation(context),
           reply_code: @read_object_positive,
           values: %{},
           raw: data,
           provenance: provenance,
           notes: ["context does not state a documented segment (family) number"]
-        }
+        })
 
       true ->
-        %Decoded{
+        provisional_note(%Decoded{
           kind: :read_object_positive,
           quality: :unsupported,
-          correlation: :correlated,
+          correlation: correlation(context),
           reply_code: @read_object_positive,
           values: %{},
           raw: data,
@@ -210,7 +279,7 @@ defmodule ScmRecord.Protocol.Application do
               Integer.to_string(@segment_current_programme) <>
               " (current programme number, 938914 p. 24) is interpreted; bytes preserved raw"
           ]
-        }
+        })
     end
   end
 
@@ -220,58 +289,69 @@ defmodule ScmRecord.Protocol.Application do
     base = %Decoded{
       kind: {:read_object_positive, :current_programme_number},
       quality: :decoded,
-      correlation: :correlated,
+      correlation: correlation(context),
       reply_code: @read_object_positive,
       values: %{specific_byte: specific},
       raw: data,
       provenance: provenance
     }
 
-    cond do
-      is_nil(word_order) ->
-        %{
-          base
-          | quality: :unknown_context,
-            values: %{},
-            notes: [
-              "context states no word order; refusing to guess (938914 p. 11 " <>
-                "documents low-byte-first words, but installed notation is unverified)"
-            ]
-        }
+    decoded =
+      cond do
+        is_nil(word_order) ->
+          %{
+            base
+            | quality: :unknown_context,
+              values: %{},
+              notes: [
+                "context states no word order; refusing to guess (938914 p. 11 " <>
+                  "documents low-byte-first words, but installed notation is unverified)"
+              ]
+          }
 
-      byte_size(data) < 2 ->
-        %{
-          base
-          | quality: :incomplete,
-            values: %{},
-            notes: [
-              {:truncated_word, byte_size(data)},
-              "one word (2 bytes) expected; the missing byte is not invented"
-            ]
-        }
+        byte_size(data) < 2 ->
+          %{
+            base
+            | quality: :incomplete,
+              values: %{},
+              notes: [
+                {:truncated_word, byte_size(data)},
+                "one word (2 bytes) expected; the missing byte is not invented"
+              ]
+          }
 
-      true ->
-        <<lo, hi, trailing::binary>> = data
-        programme = word_value(word_order, lo, hi)
+        true ->
+          <<lo, hi, trailing::binary>> = data
+          programme = word_value(word_order, lo, hi)
 
-        notes =
-          if trailing == <<>> do
-            []
-          else
-            [{:unexpected_trailing_bytes, byte_size(trailing)}]
-          end
+          # Unexpected trailing bytes mean the fragment does not match the
+          # modelled single-word structure: the candidate value stays
+          # visible as a diagnostic but is never displayable (R6).
+          {quality, notes} =
+            if trailing == <<>> do
+              {example_quality(context), []}
+            else
+              {:unsupported,
+               [
+                 {:unexpected_trailing_bytes, byte_size(trailing)},
+                 "trailing bytes beyond the modelled single word: value kept as " <>
+                   "diagnostic only, not displayed"
+               ]}
+            end
 
-        %{
-          base
-          | quality: example_quality(context),
-            byte_order: word_order,
-            assumptions: [
-              "word order #{inspect(word_order)} assumed from the explicit context"
-            ],
-            values: Map.put(base.values, :programme_number, programme),
-            notes: notes
-        }
-    end
+          %{
+            base
+            | quality: quality,
+              byte_order: word_order,
+              assumptions: [
+                "word order #{inspect(word_order)} assumed from the explicit context"
+              ],
+              values: Map.put(base.values, :programme_number, programme),
+              notes: notes
+          }
+      end
+
+    provisional_note(decoded)
   end
 
   defp word_value(:little, lo, hi), do: lo + hi * 256
@@ -343,8 +423,8 @@ defmodule ScmRecord.Protocol.Application do
   defp unsolicited_aware_correlation(nil),
     do: :unsolicited
 
-  defp unsolicited_aware_correlation(_context),
-    do: :correlated
+  defp unsolicited_aware_correlation(context),
+    do: correlation(context)
 
   defp family_of(%{"family_decimal" => f}) when is_integer(f), do: f
   defp family_of(%{family_decimal: f}) when is_integer(f), do: f

@@ -65,10 +65,13 @@ defmodule ScmRecord.ApplicationTest do
     assert decoded.raw == <<0x53>>
   end
 
-  test "trailing bytes beyond the documented single word are flagged" do
+  test "trailing bytes beyond the documented single word are flagged, never displayed" do
     decoded = Application.decode(<<0x66, 0x00, 0x53, 0x00, 0x99>>, context())
 
+    # The candidate value stays visible as a diagnostic, but the fragment
+    # does not match the modelled structure, so it is not displayable (R6).
     assert decoded.values.programme_number == 83
+    assert decoded.quality == :unsupported
     assert {:unexpected_trailing_bytes, 1} in decoded.notes
   end
 
@@ -85,7 +88,14 @@ defmodule ScmRecord.ApplicationTest do
     decoded = Application.decode(<<0xFD>>, context())
 
     assert decoded.quality == :negative
-    assert decoded.values == %{negative: true}
+    # The documented family travels with the negative answer so the reducer
+    # can invalidate the right key (R6); it is never a data value.
+    assert decoded.values == %{negative: true, family_decimal: @segment_current_programme}
+
+    # Without context the scope stays unknown.
+    uncontextual = Application.decode(<<0xFD>>, nil)
+    assert uncontextual.values == %{negative: true}
+    assert uncontextual.correlation == :uncorrelated
   end
 
   test "unit status: only mask-valid bits are interpreted" do
@@ -151,5 +161,60 @@ defmodule ScmRecord.ApplicationTest do
 
     assert decoded.quality == :incomplete
     assert decoded.kind == :empty
+  end
+
+  # -- R6 regressions: correlation evidence and truncated prefixes ----------
+
+  test "R6: a supplied context without pairing evidence is provisional, not correlated" do
+    # Family and word order alone are an annotation, not a verified wire
+    # request/reply association.
+    annotated = context(%{"example" => nil})
+    decoded = Application.decode(<<0x66, 0x00, 0x53, 0x00>>, annotated)
+
+    assert decoded.correlation == :provisional
+    assert decoded.quality == :decoded
+    assert Enum.any?(decoded.notes, &String.contains?(&1, "provisional correlation"))
+
+    # The same holds for unit status and negative answers with context.
+    status = Application.decode(<<0x61, 0x00, 0xFF, :binary.copy(<<0>>, 48)::binary>>, annotated)
+    assert status.correlation == :provisional
+
+    negative = Application.decode(<<0xFD>>, annotated)
+    assert negative.correlation == :provisional
+  end
+
+  test "R6: a trace-backed request_ref establishes correlated, non-illustrative decoding" do
+    traced =
+      context(%{
+        "example" => nil,
+        "request_ref" => "capture-001 record req-7 (938914.pdf p. 18 request)"
+      })
+
+    decoded = Application.decode(<<0x66, 0x00, 0x53, 0x00>>, traced)
+
+    assert decoded.correlation == :correlated
+    assert decoded.quality == :decoded
+    assert decoded.values.programme_number == 83
+  end
+
+  test "R6: one-byte prefixes of known reply codes are incomplete, not unsupported" do
+    for code <- [0x66, 0x61] do
+      decoded = Application.decode(<<code>>, nil)
+
+      assert decoded.kind == {:truncated_reply, code}
+      assert decoded.quality == :incomplete
+      assert decoded.values == %{}
+    end
+
+    # A unit-status reply missing its mask byte is likewise truncated.
+    decoded = Application.decode(<<0x61, 0x05>>, nil)
+    assert decoded.kind == {:truncated_reply, 0x61}
+    assert decoded.quality == :incomplete
+
+    # A lone 0xFD is a complete negative answer, not a truncation.
+    assert Application.decode(<<0xFD>>, nil).kind == :negative_answer
+
+    # An unmodelled code with payload stays unsupported.
+    assert Application.decode(<<0x3F, 0x01>>, nil).quality == :unsupported
   end
 end
