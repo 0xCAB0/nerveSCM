@@ -280,7 +280,7 @@ defmodule ScmRecordWeb.ObserverLive do
   defp link_tone(%{kind: :frame} = event) do
     cond do
       event.status != :complete -> "bad"
-      Link.frame_trusted?(event) -> "ok"
+      Link.frame_eligible?(event) -> "ok"
       true -> "warn"
     end
   end
@@ -295,10 +295,11 @@ defmodule ScmRecordWeb.ObserverLive do
 
     trust_note =
       if event.kind == :frame do
-        trust = if Link.frame_trusted?(event), do: "eligible", else: "not eligible"
+        trust = if Link.frame_eligible?(event), do: "eligible", else: "not eligible"
 
         [
-          "trust gate: #{trust} — still a printed-manual candidate, never machine-validated"
+          "candidate eligibility: #{trust} — a printed-manual candidate, never machine-validated" <>
+            if(event.recovery_tainted, do: " (recovery-tainted segment)", else: "")
         ]
       else
         []

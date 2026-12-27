@@ -272,12 +272,12 @@ defmodule ScmRecord.ReplayTest do
       assert {:error, :non_monotonic_timestamps} = Replay.load_stream(path)
     end
 
-    test "a length-damaged frame is never trusted state even when its BCC passes", %{dir: dir} do
+    test "a length-damaged frame is never eligible even when its BCC passes", %{dir: dir} do
       # Constructed: the standard candidate frame with its declared length
       # patched from 14 to 17, and the BCC recomputed (0x7F) so the printed
       # modulo-250 hypothesis still passes. The lying length is the sole
       # defect: this is exactly the "malformed or ambiguous" case that must
-      # never reach trusted replay state. A clean frame follows.
+      # never reach qualified observations. A clean frame follows.
       damaged_hex = "10 02 02 11 20 00 FE 54 00 00 36 00 B5 00 00 00 01 00 10 03 7F"
       good_hex = "10 02 02 0E 20 00 FE 54 00 00 36 00 B5 00 00 00 01 00 10 03 7C"
 
@@ -318,17 +318,23 @@ defmodule ScmRecord.ReplayTest do
       [damaged, good] = frames
 
       # The damaged frame is closed and its BCC passes one printed hypothesis
-      # (ambiguous on its own) — but the declared length betrays it.
+      # — but the declared length betrays it, so it is never eligible.
       assert damaged.status == :length_mismatch
       assert damaged.bcc.pass_mod_250
       refute damaged.bcc.pass_mod_256
-      refute Link.frame_trusted?(damaged)
+      refute Link.frame_eligible?(damaged)
 
+      # The clean frame that follows is closed and passes modulo 250, but it
+      # was recovered after damage in the same capture segment: it carries
+      # recovery provenance and stays out of qualified observations until
+      # independently corroborated (R2).
       assert good.status == :complete
-      assert Link.frame_trusted?(good)
+      assert good.recovery_tainted
+      assert {:recovery_tainted, true} in good.detail
+      refute Link.frame_eligible?(good)
 
-      # And nothing from the link layer reaches trusted replay state either
-      # way, in this sprint or through the trust gate.
+      # And nothing from the link layer reaches qualified observations either
+      # way, in this sprint or through the eligibility gate.
       assert Replay.to_state_events(events, session: stream.session_id) == []
     end
   end

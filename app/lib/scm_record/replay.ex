@@ -149,7 +149,7 @@ defmodule ScmRecord.Replay do
   observation dependent on the same communication session instead of keeping
   a previous one as current. Link events are diagnostic only and never
   become state; a future routing of link frames into state must pass
-  `ScmRecord.Protocol.Link.frame_trusted?/1` first.
+  `ScmRecord.Protocol.Link.frame_eligible?/1` first.
 
   `opts` accepts `:session` (the communication session identity, normally
   the loaded stream's `:session_id`); it is attached to every state event so

@@ -120,7 +120,7 @@ defmodule ScmRecordWeb.ObserverLiveTest do
       assert full =~ "mod 250 → 124"
       assert full =~ "mod 256 → 112"
       assert full =~ "distinguishes: true"
-      assert full =~ "trust gate: eligible"
+      assert full =~ "candidate eligibility: eligible"
 
       # Poll and control bytes are visible as separate events.
       assert html =~ "polling message DLE ENQ"
@@ -142,9 +142,9 @@ defmodule ScmRecordWeb.ObserverLiveTest do
       assert view |> element("#diag-incomplete") |> render() =~ "1"
 
       # The length-damaged frame passes modulo 250 but is not eligible for
-      # trusted state: the trust gate is shown as not eligible.
+      # trusted state: the eligibility gate is shown as not eligible.
       full = render(view)
-      assert full =~ "trust gate: not eligible"
+      assert full =~ "candidate eligibility: not eligible"
     end
   end
 

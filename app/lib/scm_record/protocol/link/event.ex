@@ -15,7 +15,8 @@ defmodule ScmRecord.Protocol.Link.Event do
   Every event carries the raw bytes it covers and the half-open byte offsets
   `[offset_start, offset_end)` into the stream fed so far, so results can be
   traced back to the original recording. Nothing is ever discarded or
-  silently repaired; frames are never promoted to trusted state here.
+  silently repaired; frames are never promoted to qualified observations
+  here (see `ScmRecord.Protocol.Link.frame_eligible?/1`).
   """
 
   defstruct [
@@ -29,6 +30,10 @@ defmodule ScmRecord.Protocol.Link.Event do
     bcc: nil,
     poll: nil,
     control: nil,
+    # True when this candidate was produced after damage in the same
+    # capture segment (or is itself the damage). Recovered candidates are
+    # excluded from qualified observations until independently corroborated.
+    recovery_tainted: false,
     detail: []
   ]
 end

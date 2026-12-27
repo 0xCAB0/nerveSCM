@@ -54,7 +54,12 @@ defmodule ScmRecord.Protocol.Link do
     :frame,
     :noise,
     :noise_start,
-    escape: false
+    escape: false,
+    # Set when damage (malformed/oversized structure or a lying declared
+    # length) occurred in this capture segment. Every later frame candidate
+    # in the same segment carries the taint until the segment ends (gap or
+    # end of input); see frame_eligible?/1.
+    recovery_tainted: false
   ]
 
   @type t :: %__MODULE__{}
@@ -115,6 +120,7 @@ defmodule ScmRecord.Protocol.Link do
             offset_end: state.offset,
             direction: state.direction,
             frame: partial_frame(state),
+            recovery_tainted: state.recovery_tainted,
             detail: [
               :awaiting_more_input,
               # Bounded-buffer evidence: exactly this many bytes are held,
@@ -128,7 +134,16 @@ defmodule ScmRecord.Protocol.Link do
       end
 
     {events,
-     %{state | mode: :scan, raw: <<>>, frame: nil, escape: false, noise: <<>>, noise_start: nil}}
+     %{
+       state
+       | mode: :scan,
+         raw: <<>>,
+         frame: nil,
+         escape: false,
+         noise: <<>>,
+         noise_start: nil,
+         recovery_tainted: false
+     }}
   end
 
   @doc """
@@ -159,25 +174,39 @@ defmodule ScmRecord.Protocol.Link do
   end
 
   @doc """
-  Eligibility gate for any future routing of link events into trusted replay
-  state.
+  Candidate eligibility gate for any future routing of link events into
+  qualified replay observations. This is **candidate eligibility, not trust
+  in a real machine**: nothing here validates the installation's framing.
 
-  A frame is eligible only when it is structurally complete (`:complete`,
-  meaning its declared length agrees with the observed body) **and** it
-  passes at least one printed BCC hypothesis. A frame with a corrupted
-  length, an unpassed BCC, or any malformed/incomplete/poll/control event is
-  never eligible. Eligibility is still a property of the printed candidates,
-  not of the machine: nothing here validates the installation's framing.
+  A frame candidate is eligible only when all of the following hold:
+
+    * it is structurally closed and its declared length agrees with the
+      observed body (`:complete`);
+    * its body is structurally interpretable — at least the six header
+      bytes (address type + distant address), so an empty or undersized
+      body is never eligible even with a self-consistent BCC;
+    * **exactly one** printed BCC hypothesis passes. A candidate passing
+      both (small sum, equal residues) is ambiguous and stays out until
+      independently corroborated; passing neither is excluded;
+    * it is not recovery-tainted: no malformed/oversized structure and no
+      length-mismatched frame occurred earlier in the same capture segment.
+      Recovered candidates stay out of qualified observations until
+      independently corroborated.
+
+  Malformed, incomplete, poll, control and noise events are never eligible.
   """
-  def frame_trusted?(%Event{
+  def frame_eligible?(%Event{
         kind: :frame,
         status: :complete,
+        recovery_tainted: false,
+        frame: %{header: %{address_type: address_type}},
         bcc: %{pass_mod_250: pass_250, pass_mod_256: pass_256}
-      }) do
-    pass_250 or pass_256
+      })
+      when not is_nil(address_type) do
+    (pass_250 and not pass_256) or (pass_256 and not pass_250)
   end
 
-  def frame_trusted?(_event), do: false
+  def frame_eligible?(_event), do: false
 
   defp count_kind(events, kind), do: Enum.count(events, &match?(%Event{kind: ^kind}, &1))
 
@@ -253,7 +282,7 @@ defmodule ScmRecord.Protocol.Link do
         {[], %{state | mode: :poll_addr}}
 
       true ->
-        {malformed(state, {:unexpected_byte_after_dle, b}), resync(state)}
+        {malformed(state, {:unexpected_byte_after_dle, b}), resync(taint(state))}
     end
   end
 
@@ -281,7 +310,7 @@ defmodule ScmRecord.Protocol.Link do
         {[], %{state | mode: :frame_len, frame: %{state.frame | link_address: b}}}
 
       {:oversized, ev} ->
-        {ev, resync(state)}
+        {ev, resync(taint(state))}
     end
   end
 
@@ -294,7 +323,7 @@ defmodule ScmRecord.Protocol.Link do
         {[], %{state | mode: :frame_body, frame: frame, escape: false}}
 
       {:oversized, ev} ->
-        {ev, resync(state)}
+        {ev, resync(taint(state))}
     end
   end
 
@@ -313,17 +342,17 @@ defmodule ScmRecord.Protocol.Link do
 
         case bound(state) do
           :ok -> {[], %{state | frame: frame, escape: false}}
-          {:oversized, ev} -> {ev, resync(state)}
+          {:oversized, ev} -> {ev, resync(taint(state))}
         end
 
       b == @etx ->
         case bound(state) do
           :ok -> {[], %{state | mode: :frame_bcc, escape: false}}
-          {:oversized, ev} -> {ev, resync(state)}
+          {:oversized, ev} -> {ev, resync(taint(state))}
         end
 
       true ->
-        {malformed(state, {:invalid_escape_sequence, b}), resync(state)}
+        {malformed(state, {:invalid_escape_sequence, b}), resync(taint(state))}
     end
   end
 
@@ -334,7 +363,7 @@ defmodule ScmRecord.Protocol.Link do
       b == @dle ->
         case bound(state) do
           :ok -> {[], %{state | escape: true}}
-          {:oversized, ev} -> {ev, resync(state)}
+          {:oversized, ev} -> {ev, resync(taint(state))}
         end
 
       true ->
@@ -346,7 +375,7 @@ defmodule ScmRecord.Protocol.Link do
 
         case bound(state) do
           :ok -> {[], %{state | frame: frame}}
-          {:oversized, ev} -> {ev, resync(state)}
+          {:oversized, ev} -> {ev, resync(taint(state))}
         end
     end
   end
@@ -360,7 +389,7 @@ defmodule ScmRecord.Protocol.Link do
     # even when only the final byte crossed it.
     case bound(state) do
       {:oversized, ev} ->
-        {ev, resync(state)}
+        {ev, resync(taint(state))}
 
       :ok ->
         # Both printed rules sum "all the bytes between <DLE> and the last data
@@ -371,6 +400,10 @@ defmodule ScmRecord.Protocol.Link do
 
         length_ok = state.frame.body_count == state.frame.length_declared
 
+        # A lying declared length is itself damage: the candidate is
+        # excluded, and later candidates in this segment are recovery-tainted.
+        tainted = state.recovery_tainted or not length_ok
+
         event = %Event{
           kind: :frame,
           status: (length_ok && :complete) || :length_mismatch,
@@ -380,10 +413,11 @@ defmodule ScmRecord.Protocol.Link do
           direction: state.direction,
           frame: Map.merge(state.frame, %{header: split_header(state.frame.body)}),
           bcc: bcc,
-          detail: frame_detail(state.frame, length_ok)
+          recovery_tainted: tainted,
+          detail: frame_detail(state.frame, length_ok) ++ taint_detail(tainted)
         }
 
-        {[event], resync(state)}
+        {[event], resync(%{state | recovery_tainted: tainted})}
     end
   end
 
@@ -445,6 +479,7 @@ defmodule ScmRecord.Protocol.Link do
         offset_end: state.offset,
         direction: state.direction,
         frame: partial_frame(state),
+        recovery_tainted: true,
         detail:
           [
             {:max_frame_bytes, state.max_frame_bytes},
@@ -468,6 +503,7 @@ defmodule ScmRecord.Protocol.Link do
         offset_end: state.offset,
         direction: state.direction,
         frame: partial_frame(state),
+        recovery_tainted: true,
         detail: [
           reason
           | recovery_detail(state)
@@ -475,6 +511,11 @@ defmodule ScmRecord.Protocol.Link do
       }
     ]
   end
+
+  defp taint(state), do: %{state | recovery_tainted: true}
+
+  defp taint_detail(true), do: [{:recovery_tainted, true}]
+  defp taint_detail(false), do: []
 
   # Explicit recovery metadata: how the parser behaved after the damage.
   # The policy is maximal visibility — nothing is discarded or repaired; the

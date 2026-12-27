@@ -144,7 +144,7 @@ defmodule ScmRecord.ObserverTest do
     assert summary.noise == 2
 
     # Both frames pass the printed modulo-250 hypothesis; the damaged one
-    # still fails the trust gate because its declared length lies.
+    # still fails the eligibility gate because its declared length lies.
     assert summary.bcc_pass_mod_250 == 2
     assert summary.bcc_pass_mod_256 == 0
 
@@ -153,8 +153,8 @@ defmodule ScmRecord.ObserverTest do
     frames = for {:link, _r, e} <- events, e.kind == :frame, do: e
     [good, damaged] = frames
 
-    assert ScmRecord.Protocol.Link.frame_trusted?(good)
-    refute ScmRecord.Protocol.Link.frame_trusted?(damaged)
+    assert ScmRecord.Protocol.Link.frame_eligible?(good)
+    refute ScmRecord.Protocol.Link.frame_eligible?(damaged)
 
     # The trailing truncated frame is surfaced as incomplete at stream end.
     incomplete =

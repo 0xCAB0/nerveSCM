@@ -321,37 +321,105 @@ defmodule ScmRecord.LinkTest do
     assert byte_size(partial) <= 512
   end
 
-  test "frame_trusted? admits only complete frames that pass a BCC hypothesis" do
-    # A clean frame that passes the modulo-250 hypothesis.
+  test "R2: frame_eligible? is candidate eligibility, not machine trust" do
+    # A clean frame that passes exactly the modulo-250 hypothesis.
     [good] = events_of([build_frame()])
-    assert Link.frame_trusted?(good)
+    assert Link.frame_eligible?(good)
+    refute good.recovery_tainted
 
     # Corrupted length: structurally closed and BCC-consistent, but the
-    # declared length lies — never eligible for trusted state.
+    # declared length lies — never eligible for qualified observations.
     <<head::binary-size(3), _len, tail::binary>> = build_frame()
     [mismatch] = events_of([head <> <<byte_size(@body) + 3>> <> tail])
     assert mismatch.status == :length_mismatch
-    refute Link.frame_trusted?(mismatch)
+    refute Link.frame_eligible?(mismatch)
 
     # BCC passing neither hypothesis.
     frame = build_frame()
     <<a::binary-size(byte_size(frame) - 1), _bcc>> = frame
     [neither] = events_of([a <> <<0x77>>])
     assert neither.status == :complete
-    refute Link.frame_trusted?(neither)
+    refute Link.frame_eligible?(neither)
 
     # Malformed, incomplete, poll and control events are never eligible.
     bad_body = <<0x20, @dle, 0x41>>
     [malformed] = events_of([<<@dle, @stx, 0x02, 3, bad_body::binary>>])
-    refute Link.frame_trusted?(malformed)
+    refute Link.frame_eligible?(malformed)
 
     <<partial::binary-size(byte_size(frame) - 4), _::binary>> = frame
     [incomplete] = events_of([partial])
-    refute Link.frame_trusted?(incomplete)
+    refute Link.frame_eligible?(incomplete)
 
     [poll, control] = events_of([<<0x10, 0x05, 0x02, 0x04>>])
-    refute Link.frame_trusted?(poll)
-    refute Link.frame_trusted?(control)
+    refute Link.frame_eligible?(poll)
+    refute Link.frame_eligible?(control)
+  end
+
+  test "R2: empty and undersized bodies are never eligible, even with a self-consistent BCC" do
+    # Bodies of 0..5 bytes: the declared length matches and the BCC is
+    # computed to pass, but the six-byte header cannot exist. Closure and
+    # checksum consistency alone must never admit application interpretation.
+    for size <- 0..5 do
+      body = :binary.copy(<<0x61>>, size)
+      [event] = events_of([build_frame(0x02, body, 250)])
+
+      assert event.kind == :frame
+      assert event.status == :complete
+      assert event.bcc.pass_mod_250
+      assert event.frame.header.address_type == nil
+      assert event.frame.header.undersized_body == size
+
+      refute Link.frame_eligible?(event),
+             "a #{size}-byte body must be ineligible despite a passing BCC"
+    end
+  end
+
+  test "R2: a candidate passing both BCC hypotheses is ambiguous, not eligible" do
+    # Byte sum 234 (< 250): equal residues under both moduli, declared 234
+    # passes both. Nothing distinguishes the hypotheses, so the candidate
+    # stays out of qualified observations until independently corroborated.
+    ambiguous_body = :binary.copy(<<0x00>>, 5) <> <<0xE0>>
+    [event] = events_of([build_frame(0x02, ambiguous_body, 250)])
+
+    assert event.status == :complete
+    assert event.bcc.pass_mod_250
+    assert event.bcc.pass_mod_256
+    refute Link.frame_eligible?(event)
+  end
+
+  test "R2: a valid candidate after damage carries recovery provenance and is not eligible" do
+    bad_body = <<0x20, @dle, 0x41, 0x42>>
+    bad = <<@dle, @stx, 0x02, byte_size(bad_body), bad_body::binary, @dle, @etx, 0x00>>
+
+    events = events_of([bad <> build_frame()])
+    frame = Enum.find(events, &(&1.kind == :frame))
+
+    assert frame.status == :complete
+    assert frame.bcc.pass_mod_250
+    assert frame.recovery_tainted
+    assert {:recovery_tainted, true} in frame.detail
+    refute Link.frame_eligible?(frame)
+
+    # A length-mismatched frame is itself damage and taints its successors.
+    <<head::binary-size(3), _len, tail::binary>> = build_frame()
+    lying = head <> <<byte_size(@body) + 3>> <> tail
+    events = events_of([lying <> build_frame()])
+    [damaged, recovered] = Enum.filter(events, &(&1.kind == :frame))
+
+    assert damaged.status == :length_mismatch
+    assert damaged.recovery_tainted
+    assert recovered.status == :complete
+    assert recovered.recovery_tainted
+    refute Link.frame_eligible?(recovered)
+
+    # The taint is segment-scoped: after the segment ends (finalize), a new
+    # segment starts clean and the same frame is eligible again.
+    parser = Link.init(direction: :pc_to_cnc)
+    {_, parser} = Link.push(parser, bad)
+    {_, parser} = Link.finalize(parser)
+    {[clean], _} = Link.push(parser, build_frame())
+    refute clean.recovery_tainted
+    assert Link.frame_eligible?(clean)
   end
 
   # -- R3 regressions: emission order, coverage and bounded buffering --------
