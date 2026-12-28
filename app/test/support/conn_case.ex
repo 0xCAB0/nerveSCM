@@ -12,7 +12,8 @@ defmodule ScmRecordWeb.ConnCase do
 
   using do
     quote do
-      use Phoenix.ConnTest
+      import Plug.Conn
+      import Phoenix.ConnTest
       import Phoenix.LiveViewTest
       import ScmRecordWeb.ConnCase
 

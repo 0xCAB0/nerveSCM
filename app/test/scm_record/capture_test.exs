@@ -57,7 +57,7 @@ defmodule ScmRecord.CaptureTest do
     path
   end
 
-  defp manifest_doc(dir, overrides \\ %{}) do
+  defp manifest_doc(dir, overrides) do
     raw = Path.join(dir, "raw.bin")
     bytes = File.read!(raw)
 

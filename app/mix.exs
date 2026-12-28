@@ -9,9 +9,12 @@ defmodule ScmRecord.MixProject do
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
       deps: deps(),
-      aliases: aliases(),
-      preferred_cli_env: [regression: :test]
+      aliases: aliases()
     ]
+  end
+
+  def cli do
+    [preferred_envs: [regression: :test]]
   end
 
   # One offline synthetic-regression command (Sprint 3A review item):
