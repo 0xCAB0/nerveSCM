@@ -248,6 +248,127 @@ defmodule ScmRecord.CaptureTest do
     assert manifest.timebase == %{kind: :unknown, resolution_us: nil}
   end
 
+  describe "three-tier line settings (2026-12-27 field findings)" do
+    # Constructed synthetic values exercising the tier separation; the real
+    # field observations stay in the private, git-ignored bundle.
+    defp three_tier_settings do
+      %{
+        "configured" => %{
+          "baud" => 19200,
+          "auto_speed" => true,
+          "evidence" => %{
+            "source" => ["registry-export-test", "config-ui-test"],
+            "observed_at" => "2026-12-27T16:56:00+01:00",
+            "confidence" => "exact registry export, configured only"
+          }
+        },
+        "software_reported" => %{
+          "baud" => 115_200,
+          "bits_per_byte" => 8,
+          "parity_raw" => 1,
+          "stop_bits_raw" => 0,
+          "interpretation" => "8O1",
+          "evidence" => %{
+            "source" => "host-wmi-query-test",
+            "observed_at" => nil,
+            "confidence" => "direct host software observation, not electrical"
+          }
+        },
+        "measured" => %{}
+      }
+    end
+
+    test "configured, software-reported and wire-measured tiers stay apart", %{dir: dir} do
+      write_raw(dir)
+      write_stream(dir)
+      path = write_manifest(dir, %{"line_settings" => three_tier_settings()})
+
+      assert {:ok, imported} = Capture.import(path)
+      settings = imported.manifest.line_settings
+
+      assert settings.configured["baud"] == 19200
+      assert settings.software_reported["baud"] == 115_200
+      assert settings.software_reported["interpretation"] == "8O1"
+      # Nothing was electrically measured: unknown stays unknown, and the
+      # host-reported rate never leaks into the measured tier.
+      assert settings.measured == %{}
+
+      assert settings.configured["evidence"].source == [
+               "registry-export-test",
+               "config-ui-test"
+             ]
+
+      assert settings.software_reported["evidence"].observed_at == nil
+    end
+
+    test "software_reported is optional; pre-field-findings manifests stay valid" do
+      assert {:ok, manifest} = Manifest.validate(manifest_doc_minimal(%{}))
+      assert manifest.line_settings.software_reported == %{}
+      assert manifest.line_settings.configured == %{}
+      assert manifest.line_settings.measured == %{}
+    end
+
+    test "a non-map software_reported tier is rejected" do
+      assert {:error, {:missing_or_invalid, "software_reported", "115200"}} =
+               Manifest.validate(
+                 manifest_doc_minimal(%{
+                   "line_settings" => %{
+                     "configured" => %{},
+                     "software_reported" => "115200",
+                     "measured" => %{}
+                   }
+                 })
+               )
+    end
+
+    test "tier evidence is strictly validated when present" do
+      base = three_tier_settings()
+
+      cases = [
+        # source missing entirely
+        {%{"source" => nil}, {:invalid_source, nil}},
+        # empty source list / non-string entries
+        {%{"source" => []}, {:invalid_source, []}},
+        {%{"source" => ["ok", 42]}, {:invalid_source, ["ok", 42]}},
+        # observed_at must be a non-empty string or null
+        {%{"source" => "s", "observed_at" => 17}, {:invalid_field, "observed_at", 17}},
+        {%{"source" => "s", "confidence" => ""}, {:invalid_field, "confidence", ""}},
+        # unknown evidence fields are actionable errors, not silent extras
+        {%{"source" => "s", "vibes" => "good"}, {:unknown_fields, ["vibes"]}}
+      ]
+
+      for {evidence, reason} <- cases do
+        settings = put_in(base, ["software_reported", "evidence"], evidence)
+
+        assert {:error, {:invalid_line_settings_evidence, "software_reported", ^reason}} =
+                 Manifest.validate(manifest_doc_minimal(%{"line_settings" => settings}))
+      end
+
+      # evidence itself must be a map
+      settings = put_in(base, ["configured", "evidence"], "trust me")
+
+      assert {:error,
+              {:invalid_line_settings_evidence, "configured",
+               {:evidence_must_be_a_map, "trust me"}}} =
+               Manifest.validate(manifest_doc_minimal(%{"line_settings" => settings}))
+    end
+
+    test "a wire measurement with evidence is kept in the measured tier only" do
+      settings =
+        three_tier_settings()
+        |> Map.put("measured", %{
+          "baud" => 115_200,
+          "evidence" => %{"source" => "scope-test", "confidence" => "electrical, synthetic test"}
+        })
+
+      assert {:ok, manifest} =
+               Manifest.validate(manifest_doc_minimal(%{"line_settings" => settings}))
+
+      assert manifest.line_settings.measured["baud"] == 115_200
+      assert manifest.line_settings.measured["evidence"].source == "scope-test"
+    end
+  end
+
   # Minimal valid manifest map for pure-validation checks (no files needed).
   defp manifest_doc_minimal(overrides) do
     Map.merge(

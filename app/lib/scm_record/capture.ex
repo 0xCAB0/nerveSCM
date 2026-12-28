@@ -11,11 +11,28 @@ defmodule ScmRecord.Capture.Manifest do
     * `raw_source`      — the untouched original recording: relative `path`,
                           `sha256` and `bytes`;
     * `acquisition`     — the recording `tool` and `version`;
-    * `line_settings`   — `configured` (what the acquisition software was
-                          set to) and `measured` (what was actually
-                          observed on the line), kept strictly apart.
-                          Unknown values stay unknown — an empty
-                          `measured` map means nothing was measured;
+    * `line_settings`   — three strictly separated tiers (2026-12-27 field
+                          findings: a configured rate, a host-reported
+                          active rate and a wire measurement are three
+                          different facts):
+                          * `configured` (required) — what the software was
+                            set to (registry export, INI, configuration UI);
+                          * `software_reported` (optional, default `%{}`) —
+                            what the host software reports as *active*
+                            (e.g. driver/WMI queries). This is a software
+                            observation, never an electrical measurement;
+                          * `measured` (required) — what was electrically or
+                            independently measured on the wire. Unknown
+                            values stay unknown — an empty `measured` map
+                            means nothing was measured.
+                          Each tier may carry an optional `evidence` map
+                          (`source` — evidence ids/locators, string or list;
+                          `observed_at` — time string or null when unknown;
+                          `confidence` — free-text qualification), validated
+                          and normalized to atom keys when present (unknown
+                          fields become `nil`). A baud rate in one tier is never
+                          evidence for another, and serial settings never
+                          select framing, roles, addresses or the BCC rule;
     * `direction_mapping` — optional map of direction to acquisition
                           channel;
     * `timebase`        — optional `kind` (`monotonic`, `wallclock`,
@@ -109,13 +126,86 @@ defmodule ScmRecord.Capture.Manifest do
     end
   end
 
-  # Configured and measured settings must both be present and kept apart:
-  # a configured baud rate is never evidence of the measured one.
+  # Three tiers kept strictly apart: a configured baud rate is never
+  # evidence of the host-reported active one, and neither is an electrical
+  # wire measurement. `software_reported` is optional so schema-1 manifests
+  # written before the 2026-12-27 field findings stay valid.
   defp fetch_line_settings(doc) do
     with {:ok, settings} <- fetch_map(doc, "line_settings"),
-         {:ok, configured} <- fetch_map(settings, "configured"),
-         {:ok, measured} <- fetch_map(settings, "measured") do
-      {:ok, %{configured: configured, measured: measured}}
+         {:ok, configured} <- fetch_settings_tier(settings, "configured", :required),
+         {:ok, reported} <- fetch_settings_tier(settings, "software_reported", :optional),
+         {:ok, measured} <- fetch_settings_tier(settings, "measured", :required) do
+      {:ok, %{configured: configured, software_reported: reported, measured: measured}}
+    end
+  end
+
+  defp fetch_settings_tier(settings, key, requirement) do
+    case Map.get(settings, key) do
+      m when is_map(m) ->
+        with {:ok, evidence} <- normalize_tier_evidence(m, key) do
+          {:ok, if(evidence, do: Map.put(m, "evidence", evidence), else: m)}
+        end
+
+      nil when requirement == :optional ->
+        {:ok, %{}}
+
+      other ->
+        {:error, {:missing_or_invalid, key, other}}
+    end
+  end
+
+  @evidence_fields ["source", "observed_at", "confidence"]
+
+  # Evidence, when present, is validated and normalized to
+  # `%{source: ..., observed_at: ... | nil, confidence: ... | nil}` so
+  # unknown times/qualifications are `nil`, never the JSON `:null` atom.
+  defp normalize_tier_evidence(tier, key) do
+    case Map.get(tier, "evidence") do
+      nil ->
+        {:ok, nil}
+
+      ev when is_map(ev) ->
+        with :ok <- check_evidence_fields(ev, key),
+             {:ok, source} <- evidence_source(ev, key),
+             {:ok, observed_at} <- evidence_optional_string(ev, "observed_at", key),
+             {:ok, confidence} <- evidence_optional_string(ev, "confidence", key) do
+          {:ok, %{source: source, observed_at: observed_at, confidence: confidence}}
+        end
+
+      other ->
+        {:error, {:invalid_line_settings_evidence, key, {:evidence_must_be_a_map, other}}}
+    end
+  end
+
+  defp check_evidence_fields(ev, key) do
+    case Map.keys(ev) -- @evidence_fields do
+      [] -> :ok
+      unknown -> {:error, {:invalid_line_settings_evidence, key, {:unknown_fields, unknown}}}
+    end
+  end
+
+  defp evidence_source(ev, key) do
+    case Map.get(ev, "source") do
+      s when is_binary(s) and s != "" ->
+        {:ok, s}
+
+      list when is_list(list) and list != [] ->
+        if Enum.all?(list, &(is_binary(&1) and &1 != "")) do
+          {:ok, list}
+        else
+          {:error, {:invalid_line_settings_evidence, key, {:invalid_source, list}}}
+        end
+
+      other ->
+        {:error, {:invalid_line_settings_evidence, key, {:invalid_source, other}}}
+    end
+  end
+
+  defp evidence_optional_string(ev, field, key) do
+    case denull(Map.get(ev, field)) do
+      nil -> {:ok, nil}
+      s when is_binary(s) and s != "" -> {:ok, s}
+      other -> {:error, {:invalid_line_settings_evidence, key, {:invalid_field, field, other}}}
     end
   end
 
