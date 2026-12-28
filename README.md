@@ -27,8 +27,9 @@ available. See `docs/decisions.md`, `docs/verification.md` and
 > starter (generate the lock, `mix new app`, zero dependencies, import the
 > research into `.private/research`). Those steps are **superseded**: the
 > lock is committed, the app exists with the reviewed local-viewer
-> dependencies, and the owner keeps the private evidence under `docs/`
-> (decision D1). The original instructions remain in Git history.
+> dependencies, and the private evidence was kept under `docs/`
+> (decision D1) — since D26 (2026-12-28) it is consolidated under
+> `.private/` only. The original instructions remain in Git history.
 
 ## Repository layout (actual)
 
@@ -42,11 +43,15 @@ available. See `docs/decisions.md`, `docs/verification.md` and
 │   ├── test/                   # ExUnit suites; synthetic fixtures only
 │   ├── mix.exs / mix.lock      # locked viewer dependencies
 │   └── config/                 # dev/test only; no production config
-├── docs/                       # ignore-by-default; only decisions.md and
-│   └── …                       # verification.md are tracked (D1). The owner's
-│                               # private evidence lives here, untracked.
-└── .private/                   # never commit: raw pastes, and the reserved
-    └── captures/               # private recorded-analysis source (git-ignored)
+├── docs/                       # tracked engineering logs ONLY (D1/D26):
+│   └── decisions.md / verification.md
+└── .private/                   # never commit: ALL private material (D26)
+    ├── docs/                   # research corpus: evidence package, Schneider
+    │                           # docs, SCM/Xilog setup, legacy driver (ref only)
+    ├── context-2026-12-27/     # signed 27-Dec field bundle (SHA256-verified)
+    ├── reports/                # generated private analyses
+    ├── captures/               # reserved recorded-analysis source
+    └── …                       # raw pastes, bundle archive
 ```
 
 ## Development environment

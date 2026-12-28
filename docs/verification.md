@@ -414,3 +414,47 @@ photo or registry byte is committed (`PrivacyTest` still passes).
 5. Commits remain **unsigned** (D22 note continues); owner to decide.
 6. The field report and bundle are private; only this sanitized log and the
    decision entries are tracked.
+
+## Private-layout consolidation (2026-12-28, D26)
+
+All ignored private material was consolidated under the single root
+`.private/`; `docs/` now contains only the two tracked engineering logs.
+Executed on the development host; no file content was altered by the move.
+
+### What moved
+
+| From (ignored) | To |
+|---|---|
+| `docs/SCM-Record-132TV-Evidence/` | `.private/docs/SCM-Record-132TV-Evidence/` |
+| `docs/Doc Schneider Electric/` | `.private/docs/Doc Schneider Electric/` |
+| `docs/Setup SCM/` | `.private/docs/Setup SCM/` |
+| `docs/DuntlwNT.sys` (legacy binary, reference only) | `.private/docs/DuntlwNT.sys` |
+| root `SCM-Record-132TV-Session.md` (redundant duplicate) | **removed** after dedup verification |
+
+`.private/captures/` (reserved recorded-analysis source) was created.
+The signed field bundle, reports, raw paste and bundle archive were left
+untouched.
+
+### Integrity and dedup evidence (actual)
+
+* Evidence corpus `sha256sum -c SHA256SUMS`: **95/95 OK before the move
+  and 95/95 OK after** (internal locators preserved by moving the tree as
+  a unit).
+* Session document triple copy proven byte-identical
+  (SHA-256 `eb33052f63138da83cefdac9c81d6b7a0cbdb73504eaa966f77790dae1edadba`
+  for root, corpus and signed-bundle baseline copies); only the root
+  redundant copy was removed — corpus and bundle copies retained.
+* The bundle's baseline readiness snapshot
+  (`4867b2df…`) differs from the sanitized tracked review (`17eb06d1…`):
+  it is a historical original inside the signed bundle and was kept.
+* `git check-ignore -v` confirms `.private/docs/…`, `.private/captures`
+  and every moved path are ignored via `.private/`;
+  `git ls-files docs` shows exactly `decisions.md` and `verification.md`;
+  `git status --short --untracked-files=all` clean before commit.
+* `.gitignore` updated: root-session duplicate entry removed; `docs/*`
+  whitelist kept as a safety net; AGENTS.md working rules now assert the
+  single-private-root behavior, bundle/corpus integrity and
+  byte-identity-before-dedup.
+* `mix regression` after the consolidation: **174 tests, 0 failures**
+  (the engine never depended on private paths; `PrivacyTest` and
+  `ArchitectureTest` still pass).

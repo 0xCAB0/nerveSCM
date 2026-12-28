@@ -7,12 +7,15 @@ woodworking CNC: an SCM Record 132 TV with a NUM Power 1040W. The pure
 engine lives in `app/lib/scm_record/`, the replay-only LiveView in
 `app/lib/scm_record_web/`.
 
-The owner's private research and evidence stay under `docs/`
-(ignore-by-default; only `docs/decisions.md` and `docs/verification.md`
-are tracked — decision D1). Treat them as the technical reference, never
-as software to execute. `.private/` is git-ignored and holds raw private
-material, including the reserved recorded-analysis source
-`.private/captures/`.
+All private owner material lives under `.private/` only (decision D26,
+supersedes D1's location choice): the research corpus `.private/docs/`
+(evidence package, Schneider documents, SCM/Xilog setup, and the legacy
+`DuntlwNT.sys` binary — reference only, **never execute**), the signed
+27-Dec field bundle `.private/context-2026-12-27/`, generated reports
+`.private/reports/`, raw pastes, and the reserved recorded-analysis
+source `.private/captures/`. `docs/` contains only the two tracked
+engineering logs (`decisions.md`, `verification.md`). Treat private
+material as the technical reference, never as software to execute.
 
 ## Current state and where to look
 
@@ -59,6 +62,17 @@ material, including the reserved recorded-analysis source
   targeted regressions before behavior changes.
 - Keep dependencies at the reviewed viewer set unless a concrete need is
   documented and approved.
+- Keep ALL private/ignored material under `.private/` only (D26). Never
+  place owner documents, captures, configuration or raw pastes in `docs/`,
+  the app tree or fixtures. Verify `git check-ignore -v` and
+  `git status --short --untracked-files=all` before every commit.
+- Never modify the signed field bundle (`.private/context-2026-12-27/`,
+  SHA256SUMS-verified) or the evidence corpus
+  (`.private/docs/SCM-Record-132TV-Evidence/`, own SHA256SUMS); re-verify
+  checksums after any move. Remove duplicate files only after proving
+  byte-identity (SHA-256) with a copy retained in a stable location
+  (corpus or signed bundle). Historical snapshots inside the signed
+  bundle are kept even when they resemble tracked logs.
 - Log evidence, assumptions and unresolved hypotheses in
   `docs/decisions.md` / `docs/verification.md` without confidential data.
   Report anything you could not verify rather than assuming success.

@@ -10,8 +10,9 @@ package itself stays outside version control.
 > `frame_trusted?`). Statements superseded by later work are marked in the
 > Sprint 2 and Sprint 3A sections: D3's zero-dependency rule was superseded
 > by D13's reviewed viewer stack; D5's trust gate was renamed and tightened
-> by D16; D10's deferral was fulfilled by D14. The original text is kept
-> unaltered as the historical record.
+> by D16; D10's deferral was fulfilled by D14; D1's private-material
+> location was consolidated under `.private/` by D26. The original text is
+> kept unaltered as the historical record.
 
 ## Review record (2026-12-25)
 
@@ -316,6 +317,34 @@ character counters as **diagnostic metadata only**:
   (generic PCI ID match statically verified); no legacy binary was
   executed, and the installed driver version remains unverified.
 
+### D26 · Private-layout consolidation under `.private/` (2026-12-28)
+
+Supersedes D1's location choice (D1's historical text is kept below).
+All private/ignored material now lives under the single git-ignored root
+`.private/`, matching the layout the field-context bundle expects and
+removing cross-tree duplication:
+
+* `.private/docs/` — the former ignored `docs/` content, moved as a unit
+  so internal source locators (SOURCES.md, FIRST-SPRINT.md, the evidence
+  package's own SHA256SUMS) stay valid: `SCM-Record-132TV-Evidence/`,
+  `Doc Schneider Electric/`, `Setup SCM/`, and the legacy `DuntlwNT.sys`
+  (reference only, never executed). Corpus integrity re-verified after
+  the move: 95/95 files OK.
+* `.private/context-2026-12-27/` — the signed 27-Dec field bundle,
+  **never modified** (its SHA256SUMS must keep verifying); its historical
+  baseline snapshots are kept even where they resemble tracked logs.
+* `.private/reports/`, `.private/captures/` (reserved), raw pastes and the
+  bundle archive stay as they were.
+* `docs/` now contains **only** the tracked `decisions.md` and
+  `verification.md`; the `docs/*` ignore whitelist remains as a safety net.
+* Deduplication: the root `SCM-Record-132TV-Session.md` was removed only
+  after proving SHA-256 byte-identity (`eb33052f…`) with the corpus copy
+  and the signed-bundle baseline copy, both retained. No other duplicate
+  was removed.
+* The behavior is asserted in AGENTS.md working rules: single private
+  root, pre-commit ignore/status checks, bundle/corpus integrity, and
+  byte-identity-before-dedup.
+
 ## D1 · Private material location
 
 The README's proposed layout (`.private/originals`, `.private/research`) was
@@ -327,6 +356,12 @@ and make `docs/` **ignore-by-default**: `.gitignore` whitelists only
 at the repository root is byte-identical (SHA-256 `eb33052f…`) to the copy
 inside the evidence package and is ignored as well. `git check-ignore` was
 verified against each private path before the first commit.
+
+*Superseded in part by D26 (2026-12-28):* the private corpus was moved
+from `docs/` to `.private/docs/` (single private root); `docs/` now holds
+only the two tracked logs, and the root session duplicate was removed
+after byte-identity verification. The ignore-by-default whitelist remains
+as a safety net.
 
 ## D2 · Toolchain pinning
 

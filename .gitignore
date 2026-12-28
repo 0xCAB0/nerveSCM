@@ -1,16 +1,17 @@
 # Private owner material — never commit or publish (see AGENTS.md / README.md).
-# The research package, Xilog setup, Schneider documents and the Windows driver
-# stay under docs/ by the owner's choice, so docs/ is ignore-by-default and
-# only explicitly whitelisted engineering notes are tracked.
+# Since D26 (2026-12-28) ALL private material lives under .private/ only:
+# the research corpus (.private/docs/), the signed field bundle, generated
+# reports, raw pastes and the reserved capture directory. docs/ holds only
+# the two tracked engineering logs; the docs/* rule below remains as a
+# safety net so private files accidentally placed there can never be
+# committed. The former root session-document duplicate was removed after
+# byte-identity verification (D26); copies remain in the evidence corpus
+# and the signed field bundle.
 docs/*
 !docs/decisions.md
 !docs/verification.md
 
-# Duplicate of the private session document (byte-identical to the copy in
-# docs/SCM-Record-132TV-Evidence/).
-SCM-Record-132TV-Session.md
-
-# Reserved for any future conventional private layout.
+# Single private root (D26).
 .private/
 
 # direnv
