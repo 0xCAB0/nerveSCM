@@ -59,6 +59,19 @@ defmodule ScmRecord.ArchitectureTest do
     assert String.contains?(live, "ScmRecord.Protocol.Link")
   end
 
+  test "field diagnostics metadata never feeds the protocol engine" do
+    # Host counter samples and software-reported settings are diagnostic
+    # metadata only (2026-12-27 field findings): they must never become
+    # replay records, link events or payload bytes.
+    path = Path.join(@lib_dir, "scm_record/capture/field_diagnostics.ex")
+    body = File.read!(path)
+
+    for marker <- ["ScmRecord.Protocol", "ScmRecord.Replay", "Record.new", "hex"] do
+      refute String.contains?(body, marker),
+             "field diagnostics references #{marker}: metadata must not reach the parser"
+    end
+  end
+
   test "the web layer contains no database or persistence layer" do
     for path <- web_sources() do
       body = File.read!(path)
