@@ -313,3 +313,104 @@ client-side interactivity, as in Sprint 2.
 5. The small-capture importer bounds (4 MiB / 10 000 records / 512-byte
    payloads / 50 000 events per session) are deliberate; larger captures
    need a streaming importer with measured justification.
+
+## Sprint 3A continuation — field findings incorporated (2026-12-28)
+
+Status: implemented on top of `10a2b7a`; decisions D23–D25 recorded in
+`docs/decisions.md`, **pending owner review**. Driven by the 27 December
+field-visit context bundle. No machine contact, no serial port, no legacy
+binary executed, no network beyond the previously recorded dependency fetch.
+
+### Field bundle integrity and photographic verification (D12 partial)
+
+* Bundle extracted to `.private/context-2026-12-27/` (git-ignored;
+  `git check-ignore` verified for the archive, the extracted tree and the
+  generated report). `sha256sum -c SHA256SUMS` inside the extraction:
+  **all 54 listed files OK**.
+* This agent rendered and visually verified six key WebP photos:
+  Y07 (sheet 28 "INPUT CNC", drawing 2930880617B 01.8, RECORD 132 TV,
+  30SP1 under PRESENZA ARIA, input labels %I1505.0…%I1505.7 with 95.2
+  cross-references), Y08 ("Visualización entradas y salidas", typed
+  `%i1505.0`, format H, no returned value, PLC26 alarm text), Y16 (Portmon
+  "could not attach to Serial0" verbatim), Y25 (DUNTLW service/parameters
+  exact values incl. Speed=0x4b00, AutoSpeed=0x1, ComConf=0xb), Y29 (WMI
+  COM1 115200/8/parity 1 busy, COM2 1200/7/parity 0 idle) and Y33 (S05
+  17:50:04,78 → 4345935/1097716; S06 17:55:51,37 → 326859/91815; S07
+  17:57:11,67 → 426090/121596; COM2 zero; XP 5.1.2600 banner). All match
+  the bundle transcriptions. The remaining new-visit photos and the
+  original atlas remain un-audited (D12 stays open for them).
+
+### R1–R6 reconciliation against the readiness review
+
+All six findings were already fixed before this continuation: R3 `c320f34`,
+R2 `5782284`, R1 `4895dc7`, R4 `c370ccc`, R5 `1435c2a`, R6 `c4a4d21`,
+private import/selector `1ede02b`, docs `10a2b7a`. Re-verified at the start
+of this session: baseline `mix regression` = **151 tests, 0 failures**.
+No finding required re-opening.
+
+### Environment (actual) and commands run
+
+| Item | Recorded value |
+|---|---|
+| Date | 2026-12-28 |
+| Host | NixOS, x86_64-linux |
+| Erlang/OTP | 28 [erts-16.4.0.10] |
+| Elixir | 1.19.7 (compiled with Erlang/OTP 28) |
+| Hex bootstrap | 2.8.0 user-level (README-pinned) |
+| Locks | `flake.lock` and `app/mix.lock` **unchanged** |
+
+```bash
+nix develop                     # locked shell
+cd app
+mix regression                  # 151 tests, 0 failures (baseline, warnings present)
+# after fd23eb8 (warning hygiene), 53295a8 (three-tier manifest),
+# bfea888 (field diagnostics):
+mix regression                  # format + warnings-as-errors + 174 tests, 0 failures
+mix test --seed 0 / 31 / 777    # 174 tests, 0 failures each
+```
+
+### Private field report (generated, not committed)
+
+A `mix run` script loaded the real
+`.private/context-2026-12-27/measurements/field-findings.json` read-only
+through `ScmRecord.Capture.FieldDiagnostics.load/1` and saved the report to
+`.private/reports/field-diagnostics-2026-12-27.json` (git-ignored). Results:
+
+* detected epochs: 1 = S01–S05, 2 = S06–S07; discontinuity S05→S06 with
+  `cause: nil`; **no declared-epoch mismatches**;
+* S01→S02 and S02→S03 untimed → no rate; S05→S06 discontinuity → no rate;
+* S03–S04, S04–S05 and S06–S07 computed deltas, B/s rates, totals and
+  RX/TX ratios **match `measurements/serial-intervals.csv` to all five
+  printed decimals** (cross-checked programmatically);
+* error observations only for S02 (both ports, four zero counters);
+* extracted tiers: configured 19200 (registry evidence), software-reported
+  COM1 115200 8O1 busy / COM2 1200 7N1 idle (WMI evidence), measured `%{}`.
+
+### New automated coverage (23 tests)
+
+| Suite | Verifies |
+|---|---|
+| `ScmRecord.CaptureTest` "three-tier line settings" (5) | tier separation on import; optional `software_reported` back-compat; non-map rejection; evidence validation errors (source/observed_at/confidence/unknown fields); wire measurement kept in `measured` only |
+| `ScmRecord.FieldDiagnosticsTest` (17) | epoch rates; counter-decrease epoch split with no negative delta or cross-epoch rate; declared-epoch cross-check; untimed/backwards-clock/port-set-change → no rate; error counters only where measured; three-tier extraction + manifest-contract integration; strict rejections (schema, classification, samples, clocks, epochs, ports); read-only load with hash immutability, oversized/malformed/missing errors; report carries no bytes/hex/records |
+| `ScmRecord.ArchitectureTest` (1) | field-diagnostics source never references the protocol engine or constructs payload |
+
+All new test values are constructed synthetic data; no real field sample,
+photo or registry byte is committed (`PrivacyTest` still passes).
+
+### Sprint 3A continuation limitations / outstanding
+
+1. **No raw byte recording exists.** Portmon failed to attach to Serial0
+   (Y16); PortSniffer was researched but never installed/tested; no
+   approved passive tap. The protocol is still unvalidated; D4/D6–D7 open.
+   Sprint 3B remains blocked on an approved observation plan, the owner's
+   approval, a technician's review and an authorized recording.
+2. **Wire settings unmeasured.** 115200 8O1 is a host software observation,
+   not an electrical measurement; the 9600/19200/115200 divergence is
+   unresolved (self-adaptation hypothesis unlogged).
+3. **No real browser demonstration** and **no native aarch64 run** — both
+   remain owner/host work, as in Sprint 3A.
+4. Sheet 95 high-resolution re-check is required before any input-dictionary
+   change from the %I1505.0 candidate (D25); P110/P111/P98 backup missing.
+5. Commits remain **unsigned** (D22 note continues); owner to decide.
+6. The field report and bundle are private; only this sanitized log and the
+   decision entries are tracked.

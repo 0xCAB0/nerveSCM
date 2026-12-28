@@ -227,6 +227,95 @@ LiveView timeline paginates 50 rows per page (view-only navigation).
   operations during this sprint, and the entire existing history is
   unsigned. Flagged for the owner; no history was rewritten.
 
+## Sprint 3A continuation decisions (2026-12-28) — field findings incorporated
+
+The 27 December field-visit bundle (private, git-ignored
+`.private/context-2026-12-27/`, SHA-256 manifest verified) supplements the
+26 December readiness review. R1–R6 were already addressed in commits
+`c320f34`…`10a2b7a` and re-verified before this continuation; the new work
+adds the acquisition-metadata model the field findings require. D4 and
+D6–D7 remain unresolved: host software activity is not protocol validation.
+
+### D23 · Three-tier line settings; the field observation profile
+
+`Capture.Manifest` (schema 1, backward compatible) now keeps three strictly
+separated tiers: `configured` (registry/INI/UI configuration),
+`software_reported` (optional; what the host software reports as *active*,
+e.g. WMI/driver queries — never an electrical measurement) and `measured`
+(electrical/independent wire measurement only; empty means nothing was
+measured). Each tier may carry a validated, normalized `evidence` map
+(`source`, `observed_at`, `confidence`); unknown fields become `nil`.
+
+Field profile recorded from the visit (host-reported, **not** electrical):
+
+* COM1 (`\Device\Serial0`, `ACPI\PNP0501\1_0`): active, busy, **115200 8O1**,
+  parity checking enabled — the leading observational profile (WMI
+  `MSSerial_CommInfo`, photos Y28/Y29, visually verified).
+* COM2: 1200 7N1, idle; RX=TX=0 in every supplied sample.
+* Configured: DUNTLW `Speed=0x4b00` (19200), `AutoSpeed=1`, `ComConf=0xb`,
+  `PortName=0x0` (exact registry export F01, photo Y25); Xilog3.ini
+  `com1:9600,o,8,1`; prior Device Manager default 9600 8N1.
+* Wire measurement: **none**. The three rates coexist in the model; driver
+  self-adaptation is a hypothesis whose sequence was not logged. Baud
+  identifies neither framing, master/slave roles, addresses, BCC rule nor
+  byte order. No P110/P111 or P98 export exists yet.
+
+### D24 · Field-diagnostics metadata: counter epochs, never payload
+
+`ScmRecord.Capture.FieldDiagnostics` loads `nerveSCM.field-diagnostics.v1`
+documents read-only (1 MiB metadata bound) and analyzes host driver
+character counters as **diagnostic metadata only**:
+
+* a decrease of any port counter starts a new counter epoch; no negative
+  delta and no rate is ever inferred across the discontinuity; the cause
+  stays unknown. On 27 Dec both COM1 counters fell between S05 and S06
+  (epoch 1 → 2); close/reopen or stats clear are plausible, not proven, and
+  the white pushbutton is not established as the cause.
+* rates are computed only between consecutive timed samples inside one
+  detected epoch — approximate window averages, not frame/command evidence.
+  Observed: S03–S04 ≈ 998.27 RX / 250.59 TX B/s; S06–S07 ≈ 1235.75 /
+  370.87 B/s (+28.65% total). The increase correlates with the operator's
+  calibration context only; it establishes no command, polling period or
+  position value.
+* declared epochs are cross-checked against detected epochs; error counters
+  are reported only where measured (S02 zeros); absent stays `nil`.
+* the module never references the protocol engine and constructs no bytes
+  (`ArchitectureTest` guard); counter samples never become replay records
+  or payload. Tests use constructed synthetic values only — real field
+  samples stay in the git-ignored bundle.
+* the ~108–139 MB/day volume figure is a planning extrapolation from the two
+  observed aggregate rates, not a measured daily traffic amount.
+* a private report was generated at
+  `.private/reports/field-diagnostics-2026-12-27.json` (git-ignored); its
+  computed intervals match the bundle's `serial-intervals.csv` exactly.
+
+### D25 · Field documentation candidates and operator annotations
+
+* **Air-input label correction (candidate):** drawing 2930880617B rev 01.8,
+  sheet 28 "INPUT CNC" traces **30SP1** (PRESENZA ARIA / PRESSURE AIR GAUGE)
+  through interface marking 123AI2 (I/1 uncertain at photo resolution) to
+  **%I1505.0**, cross-reference 95.2; the PanelMac typed entry `%i1505.0`
+  (Y08) is typed, not accepted by software. Both photos were visually
+  verified by this agent. The earlier `%I505.0` transcription is preserved
+  in the historical files; re-check sheet 95 at high resolution before
+  changing any input dictionary, and do not bulk-correct unseen symbols.
+  No verified wire-to-protocol numeric address or bit polarity exists.
+* `PLC26 PRESSOSTATO ARIA INTERVENUTO` (MSG8.6 diagnostic locator) is
+  candidate documentation evidence, not live state. The operator resolved
+  the incident by powering on the machine; no sensor failure, replacement,
+  recalibration or bypass is established. Y06's **Record 142 TV** footer
+  mismatch is preserved; Y10 is the machine-specific 132 TV installation
+  page (6.5–8 bar inlet, qualified personnel required).
+* PanelMac's I/O dialog help says "Para editar un valor y enviarlo al PLC":
+  the dialog is **not established read-only**; it must never be used to
+  force the pressure signal, write outputs or bypass interlocks.
+* HOLD / white pushbutton / "Calibrado completo" and the 28 Dec P2P SSH
+  success are **operator annotations**, not machine-state evidence; SSH
+  connection details were not provided and are not invented.
+* The Intel PRO/100 VM XP driver archive is archival reference only
+  (generic PCI ID match statically verified); no legacy binary was
+  executed, and the installed driver version remains unverified.
+
 ## D1 · Private material location
 
 The README's proposed layout (`.private/originals`, `.private/research`) was
@@ -384,3 +473,11 @@ Visual confirmation of the photos (machine identity, driver dialogs, wiring
 sheet 64) remains **outstanding work**, to be done by the owner or in a
 session with image support, before any claim that depends on the photographs
 is treated as verified.
+
+*Partial progress (2026-12-28):* this agent visually verified six key photos
+of the **new** field-visit bundle — Y07 (sheet 28, 30SP1, %I1505.0/95.2),
+Y08 (typed %i1505.0, no returned value), Y16 (Portmon attach failure),
+Y25 (DUNTLW registry values), Y29 (WMI COM1/COM2 settings) and Y33
+(S05–S07 counters and XP clock times); the transcriptions match. The
+remaining new-visit photos and the **original atlas** are still un-audited
+by this agent; D12 stays open for them.

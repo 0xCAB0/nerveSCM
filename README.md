@@ -12,12 +12,15 @@ path, PLC/NC write or device configuration anywhere in the codebase
 (enforced by `ScmRecord.PrivacyTest` and `ScmRecord.ArchitectureTest`).
 
 **Status:** Sprint 3A (capture-ingestion hardening) implemented on top of
-the reviewed Sprint 2 prototype. The protocol structures are *candidates*
-transcribed from the printed manuals (NUM 938880/2, en-938914/0); no
-timestamped capture from this machine has validated them yet. Sprint 3B
-(empirical analysis of an authorized recording) is blocked until the
-observation plan is approved and a recording is available. See
-`docs/decisions.md`, `docs/verification.md` and
+the reviewed Sprint 2 prototype, plus the 2026-12-28 continuation that
+incorporates the 27 December field findings (three-tier line settings,
+host-counter diagnostic metadata with epoch handling). The protocol
+structures are *candidates* transcribed from the printed manuals
+(NUM 938880/2, en-938914/0); no timestamped byte capture from this machine
+has validated them yet — host WMI activity counters are metadata, not
+traffic. Sprint 3B (empirical analysis of an authorized recording) is
+blocked until the observation plan is approved and a recording is
+available. See `docs/decisions.md`, `docs/verification.md` and
 `sprint3_readiness_review.md`.
 
 > Historical note: this README originally described an empty Sprint 1
@@ -104,11 +107,15 @@ No real capture exists in this project yet. When one is authorized:
    `:capture_dir`) — never in `test/fixtures`, logs or CI artifacts.
 2. A capture manifest (`ScmRecord.Capture.Manifest`, schema version 1)
    identifies the pseudonymous capture id, the untouched raw source
-   (path + SHA-256 + size), acquisition tool/version, **configured vs
-   measured** line settings (kept strictly apart), direction-channel
+   (path + SHA-256 + size), acquisition tool/version, **three strictly
+   separated line-setting tiers** — `configured` (registry/INI),
+   `software_reported` (host-reported active, e.g. WMI; optional) and
+   `measured` (electrical wire measurement only) — each with optional
+   validated evidence (source/time/confidence), direction-channel
    mapping, timebase/resolution, loss indicators and separately
    timestamped operator observations with privacy-safe ids. Unknown
-   fields stay unknown.
+   fields stay unknown. Host counter/settings metadata is handled by
+   `ScmRecord.Capture.FieldDiagnostics` (read-only, never payload).
 3. `ScmRecord.Capture.import/1` is the read-only import path: it verifies
    the raw source hash/size without modifying it, then loads the derived
    replay stream under the strict import contract (`ScmRecord.Replay`):
@@ -121,8 +128,12 @@ No real capture exists in this project yet. When one is authorized:
 
 ## Open questions (do not resolve by assumption)
 
-- Effective serial line settings are unknown; Xilog/XWAY screenshots show
-  different configured rates and XWAY self-adaptation was enabled.
+- Three line-setting tiers coexist (27 Dec field visit): Xilog3.ini
+  `com1:9600,o,8,1` / prior 9600 8N1 default; DUNTLW configured 19200 with
+  AutoSpeed enabled; WMI-reported **active COM1 115200 8O1, busy** (leading
+  observational profile, host software only). No electrical wire
+  measurement exists; the divergence/self-adaptation sequence is unlogged.
+  COM2 (1200 7N1) was idle in all samples.
 - The PC-to-CNC crossover drawing has not been independently confirmed
   against the installed cable.
 - Both printed BCC formulations (mod 250 / mod 256) remain parallel
@@ -130,7 +141,12 @@ No real capture exists in this project yet. When one is authorized:
   eligibility, never machine trust.
 - Addresses, framing mode, word order, correlation, firmware/options, PLC
   semantics and field scaling are installation-specific and unverified.
-- Photographic verification remains outstanding (D12).
+- Photographic verification (D12): six key 27-Dec photos visually verified
+  on 2026-12-28 (sheet 28 input labels, registry, WMI, counters, Portmon);
+  the original atlas and remaining photos are still outstanding.
+- Air-input label: candidate correction %I505.0 → %I1505.0 (30SP1, sheet 28,
+  cross-ref 95.2); sheet 95 high-resolution re-check required before any
+  input-dictionary change. PLC bit/polarity unverified.
 
 ## Roadmap
 
@@ -138,7 +154,7 @@ No real capture exists in this project yet. When one is authorized:
 | --- | --- | --- |
 | 1 | Pure replay/decoder/state engine + fixtures | done, reviewed |
 | 2 | Local replay-only LiveView observer | done, reviewed |
-| 3A | Capture-ingestion hardening (R1–R6), private import, provenance | done, pending owner review |
+| 3A | Capture-ingestion hardening (R1–R6), private import, provenance, field-findings metadata | done + 2026-12-28 continuation, pending owner review |
 | 3B | Empirical analysis of one authorized recording | blocked: needs approved observation plan + recording |
 | 4 | Pi packaging / production feasibility | later, separately approved; qualified commissioning required |
 
