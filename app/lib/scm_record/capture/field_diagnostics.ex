@@ -32,6 +32,16 @@ defmodule ScmRecord.Capture.FieldDiagnostics do
       (`configured`, `software_reported`, `measured`) with their evidence
       sources; a software-reported active baud is never a wire measurement.
 
+      The `measured` tier is filled only from an independent document
+      section, `electrical_measurement` (`baud` plus `evidence` with a
+      non-empty `source` list, an `observed_at` time and a `confidence`
+      qualification, and no other fields). Its sources must be disjoint
+      from the software-reported and configured sources, otherwise the
+      document is rejected as not independent. A `wire_baud_measured` value
+      inside `runtime_serial` is rejected as well: host software cannot
+      declare an electrical measurement. Without that section, `measured`
+      stays empty — unknown stays unknown.
+
   `load/1` reads a private document read-only under a small metadata bound;
   `report/1` and `line_settings/1` are pure. All test material is constructed
   synthetic data — real field values stay in the git-ignored private bundle.
@@ -72,7 +82,7 @@ defmodule ScmRecord.Capture.FieldDiagnostics do
          {:ok, samples} <- fetch_samples(doc),
          {:ok, runtime} <- fetch_map(doc, "runtime_serial"),
          {:ok, configured} <- fetch_map(doc, "configured_serial"),
-         {:ok, settings} <- build_line_settings(runtime, configured) do
+         {:ok, settings} <- build_line_settings(runtime, configured, doc) do
       analysis = analyze_samples(samples)
 
       {:ok,
@@ -110,14 +120,14 @@ defmodule ScmRecord.Capture.FieldDiagnostics do
   Extracts the three-tier `line_settings` map (manifest-compatible, with
   evidence) from a validated document: `configured` from the driver/registry
   configuration, `software_reported` from the host-reported active settings,
-  `measured` from an explicit wire measurement when one exists (empty
-  otherwise — unknown stays unknown).
+  `measured` from the independent `electrical_measurement` section when one
+  exists (empty otherwise — unknown stays unknown).
   """
   def line_settings(doc) when is_map(doc) do
     with :ok <- check_schema(doc),
          {:ok, runtime} <- fetch_map(doc, "runtime_serial"),
          {:ok, configured} <- fetch_map(doc, "configured_serial") do
-      build_line_settings(runtime, configured)
+      build_line_settings(runtime, configured, doc)
     end
   end
 
@@ -451,13 +461,14 @@ defmodule ScmRecord.Capture.FieldDiagnostics do
 
   # --- three-tier line settings -------------------------------------------
 
-  defp build_line_settings(runtime, configured) do
+  defp build_line_settings(runtime, configured, doc) do
     ports =
       runtime
       |> Enum.filter(fn {_k, v} -> is_map(v) and Map.has_key?(v, "baud") end)
       |> Map.new()
 
-    with :ok <- validate_port_settings(ports) do
+    with :ok <- validate_port_settings(ports),
+         {:ok, measured} <- build_measured(doc, runtime, configured) do
       reported =
         ports
         |> Map.put("flow_control_enabled", denull(Map.get(runtime, "flow_control_enabled")))
@@ -487,25 +498,130 @@ defmodule ScmRecord.Capture.FieldDiagnostics do
           "confidence" => "configured values; not a wire measurement"
         })
 
-      measured =
-        case denull(Map.get(runtime, "wire_baud_measured")) do
-          n when is_integer(n) and n > 0 ->
-            %{
-              "baud" => n,
-              "evidence" => %{
-                "source" => Map.get(runtime, "source", []),
-                "confidence" => "reported wire measurement"
-              }
-            }
-
-          _ ->
-            %{}
-        end
-
       # String-keyed tiers: this map is directly usable as the manifest's
       # `line_settings` input (the manifest normalizes it on validation).
       {:ok,
        %{"configured" => configured_tier, "software_reported" => reported, "measured" => measured}}
+    end
+  end
+
+  @measurement_evidence_fields ["source", "observed_at", "confidence"]
+
+  # The `measured` tier is filled only from an independent document section
+  # (`electrical_measurement`), never from the host-software section. An
+  # electrical measurement carries its own provenance: a source that is not
+  # the software/configured evidence source, an observation time and a
+  # confidence qualification. A baud reported by host software stays in
+  # `software_reported`, whatever it is called.
+  defp build_measured(doc, runtime, configured) do
+    with :ok <- reject_software_measurement(runtime),
+         {:ok, measurement} <- fetch_measurement(doc),
+         :ok <- check_measurement_independence(measurement, runtime, configured) do
+      {:ok, measurement}
+    end
+  end
+
+  defp reject_software_measurement(runtime) do
+    case denull(Map.get(runtime, "wire_baud_measured")) do
+      nil ->
+        :ok
+
+      value ->
+        {:error, {:measurement_in_software_section, "runtime_serial.wire_baud_measured", value}}
+    end
+  end
+
+  defp fetch_measurement(doc) do
+    case Map.get(doc, "electrical_measurement") do
+      nil ->
+        {:ok, %{}}
+
+      m when is_map(m) ->
+        with {:ok, baud} <- measurement_baud(m),
+             {:ok, evidence} <- measurement_evidence(m) do
+          {:ok, %{"baud" => baud, "evidence" => evidence}}
+        end
+
+      other ->
+        {:error, {:invalid_electrical_measurement, {:section_must_be_a_map, other}}}
+    end
+  end
+
+  defp measurement_baud(m) do
+    case denull(Map.get(m, "baud")) do
+      n when is_integer(n) and n > 0 -> {:ok, n}
+      other -> {:error, {:invalid_electrical_measurement, {:baud, other}}}
+    end
+  end
+
+  defp measurement_evidence(m) do
+    case Map.get(m, "evidence") do
+      ev when is_map(ev) ->
+        with :ok <- check_measurement_fields(ev),
+             {:ok, source} <- measurement_source(ev),
+             {:ok, observed_at} <- measurement_string(ev, "observed_at"),
+             {:ok, confidence} <- measurement_string(ev, "confidence") do
+          {:ok, %{"source" => source, "observed_at" => observed_at, "confidence" => confidence}}
+        end
+
+      other ->
+        {:error, {:invalid_electrical_measurement, {:evidence_must_be_a_map, other}}}
+    end
+  end
+
+  defp check_measurement_fields(ev) do
+    case Map.keys(ev) -- @measurement_evidence_fields do
+      [] -> :ok
+      unknown -> {:error, {:invalid_electrical_measurement, {:unknown_evidence_fields, unknown}}}
+    end
+  end
+
+  defp measurement_source(ev) do
+    case Map.get(ev, "source") do
+      [_ | _] = list ->
+        if Enum.all?(list, &is_binary/1) and Enum.all?(list, &(String.trim(&1) != "")),
+          do: {:ok, list},
+          else: {:error, {:invalid_electrical_measurement, {:invalid_source, list}}}
+
+      other ->
+        {:error, {:invalid_electrical_measurement, {:invalid_source, other}}}
+    end
+  end
+
+  defp measurement_string(ev, field) do
+    case Map.get(ev, field) do
+      s when is_binary(s) and s != "" ->
+        {:ok, s}
+
+      other ->
+        {:error, {:invalid_electrical_measurement, {String.to_existing_atom(field), other}}}
+    end
+  end
+
+  # Independence: the measurement's evidence ids must be disjoint from every
+  # source that describes software-reported or configured values.
+  defp check_measurement_independence(%{"evidence" => _} = measurement, runtime, configured) do
+    software_sources =
+      [runtime, configured]
+      |> Enum.flat_map(&sources_of/1)
+      |> MapSet.new()
+
+    overlap = MapSet.intersection(MapSet.new(measurement["evidence"]["source"]), software_sources)
+
+    if MapSet.size(overlap) == 0 do
+      :ok
+    else
+      {:error, {:measurement_not_independent, overlap |> MapSet.to_list() |> Enum.sort()}}
+    end
+  end
+
+  defp check_measurement_independence(%{}, _runtime, _configured), do: :ok
+
+  defp sources_of(section) do
+    case Map.get(section, "source", []) do
+      list when is_list(list) -> Enum.filter(list, &is_binary/1)
+      s when is_binary(s) -> [s]
+      _ -> []
     end
   end
 

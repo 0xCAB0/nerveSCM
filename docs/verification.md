@@ -532,3 +532,84 @@ directory `.private/reports/xp-20261229T155405Z-tiEWpQ/`. No code was changed.
 4. The counter-discontinuity window has no saved-report coverage; cause
    unknown. The event trace was documented but not imported; Sprint 3B gates
    unchanged. D4 and D6–D7 stay open.
+
+## Sprint 3A.1 — offline protocol identification (2026-12-29, D29)
+
+Baseline `ba38d0c01151ca2ea3cab4efe1d208e9eb335090`. Entirely offline; no SSH
+reconnection, no legacy binary executed or loaded, no serial/CNC interaction, no
+trace import. Private report and working files:
+`.private/reports/sprint3a1-protocol-identification-2026-12-29/` (git-ignored).
+
+### Parameter re-validation (actual)
+
+* Every decoded value of the D28 backup was re-derived by hand from the
+  **rendered** pages of the parameter manual (edition /C): printed 9-26 (PDF
+  290) and 10-14 (PDF 310) viewed as images in this session, 10-24 (PDF 320)
+  in the previous one; remaining words checked against the extracted text.
+  All previous decodings confirmed; page references match those in the
+  extraction order. New nuance recorded in D29: the communication-parameter
+  byte does not select word order in this edition.
+* The real private field document still loads under the stricter measurement
+  rule: `measured` = empty, software-reported baud unchanged (read-only
+  `mix run` check; nothing written).
+
+### Static analysis (actual)
+
+* PE import/export tables and byte strings of the five indexed components
+  (sealed copies, byte-identical to the private snapshot) and of five further
+  libraries from the private snapshot were parsed with a local Python script
+  that only reads bytes (`analysis/xp-pe-imports.txt`). Findings (load-time
+  dependency chain down to the driver's device-path literal, the tool-link
+  selection export, UNI-TE-style service names, a second direct-serial import)
+  are stated in the private report; D29 carries the sanitized form.
+* Limits stated: import tables are not runtime evidence; ordinal imports hide
+  names; non-indexed libraries were analysed from snapshot copies.
+
+### Regression (actual)
+
+| Item | Recorded value |
+|---|---|
+| Environment | Elixir 1.19.7 / Erlang/OTP 28 (pinned); locks unchanged |
+| `mix regression` after the changes | **179 tests, 0 failures** (174 before) |
+| `mix test --seed 1…20` | **20/20 runs, 179 tests, 0 failures** |
+| New tests | 2 (capture-directory anchoring, explicit override) + 4 (measurement provenance: software-section rejection, independent measurement, non-independent source, incomplete provenance) |
+
+Defects found and fixed by the new tests:
+
+1. The first implementation of the measurement-independence check had an
+   over-broad `%{}` clause that matched every measurement map and skipped the
+   check; its test failed and the clause was narrowed.
+2. The first version of the capture-directory test changed the working
+   directory inside an async test. The full suite then failed intermittently
+   in an unrelated async test that reads a working-directory-relative fixture
+   (2 failures in 12 seed runs with the change, 0 in 12 without). The test was
+   rewritten to prove the same property without changing the working
+   directory; 20 consecutive seed runs pass.
+
+### Incident during this sprint (sealed delivery)
+
+While moving this sprint's working files out of the sealed extraction
+directory, a sort-locale mismatch made a comparison script treat **every**
+sealed file as unsealed, and the script moved all 80 files out of it
+(flattened into a sibling folder). No file was deleted or overwritten. All 80
+files were moved back to their sealed paths, each hash-checked against the
+seal's `SHA256SUMS` before the move; the seal verifies **80/80 OK** afterwards,
+and the directory now contains exactly the sealed files plus `SHA256SUMS`.
+Side effects that could not be undone: the modification times of the two
+parent folders inside the sealed directory changed; the files' own contents,
+names, paths and modification times are unchanged. The working files from this
+sprint live only in the new sprint directory. Cause: the comparison used
+differently sorted inputs under different locales; the restore used the seal
+file as the single authority.
+
+### Outstanding
+
+1. No recorded bytes; the wire format of the manufacturer-tool link is not
+   documented in the corpus. No protocol selected; D4 and D6–D7 open.
+2. Parameter evidence is a backup dated 2025-09; a newer attributable backup
+   and vendor documentation for the tool link are on-site/SCM requests.
+3. Current driver service parameters, loaded modules and the owner of the
+   serial port remain pending an existing execution report or a separately
+   authorized query.
+4. Sprint 3B stays on hold: approved observation plan, owner approval,
+   CNC-technician review and an authorized recording are still required.

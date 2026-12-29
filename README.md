@@ -108,8 +108,10 @@ current observations and separately preserved last-known values.
 No real capture exists in this project yet. When one is authorized:
 
 1. Raw captures and manifests live **only** in the git-ignored private
-   capture directory (default `.private/captures`, configurable
-   `:capture_dir`) — never in `test/fixtures`, logs or CI artifacts.
+   capture directory (default `<repository root>/.private/captures`, located
+   from the application's own position so it does not depend on the working
+   directory; an explicit absolute `:capture_dir` overrides it) — never in
+   `test/fixtures`, logs or CI artifacts.
 2. A capture manifest (`ScmRecord.Capture.Manifest`, schema version 1)
    identifies the pseudonymous capture id, the untouched raw source
    (path + SHA-256 + size), acquisition tool/version, **three strictly
@@ -120,7 +122,10 @@ No real capture exists in this project yet. When one is authorized:
    mapping, timebase/resolution, loss indicators and separately
    timestamped operator observations with privacy-safe ids. Unknown
    fields stay unknown. Host counter/settings metadata is handled by
-   `ScmRecord.Capture.FieldDiagnostics` (read-only, never payload).
+   `ScmRecord.Capture.FieldDiagnostics` (read-only, never payload); it fills
+   the `measured` tier only from an independent `electrical_measurement`
+   section whose evidence sources differ from the software-reported and
+   configured ones (D29).
 3. `ScmRecord.Capture.import/1` is the read-only import path: it verifies
    the raw source hash/size without modifying it, then loads the derived
    replay stream under the strict import contract (`ScmRecord.Replay`):
@@ -160,6 +165,7 @@ No real capture exists in this project yet. When one is authorized:
 | 1 | Pure replay/decoder/state engine + fixtures | done, reviewed |
 | 2 | Local replay-only LiveView observer | done, reviewed |
 | 3A | Capture-ingestion hardening (R1–R6), private import, provenance, field-findings metadata | done + 2026-12-28 continuation, pending owner review |
+| 3A.1 | Offline protocol identification from the XP documentary extraction (D29): hypotheses ranked, none selected; two ingestion fixes | done, pending owner review |
 | 3B | Empirical analysis of one authorized recording | blocked: needs approved observation plan + recording |
 | 4 | Pi packaging / production feasibility | later, separately approved; qualified commissioning required |
 

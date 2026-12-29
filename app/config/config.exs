@@ -24,11 +24,14 @@ config :phoenix, :json_library, Jason
 # Sprint 3A sources and bounds (defaults shown; override per environment):
 #   fixture_dir        — synthetic-only replay selector directory
 #   capture_dir        — private recorded-analysis source (git-ignored;
-#                        real captures never live in test/fixtures)
+#                        real captures never live in test/fixtures). Default:
+#                        <repository root>/.private/captures, located from the
+#                        application's own position (not the working directory);
+#                        set an absolute path to override
 #   max_session_events — explicit bound on one replay session's timeline
 # config :scm_record,
 #   fixture_dir: "test/fixtures",
-#   capture_dir: ".private/captures",
+#   capture_dir: "/absolute/path/to/private/captures",
 #   max_session_events: 50_000
 
 config :logger, level: :info

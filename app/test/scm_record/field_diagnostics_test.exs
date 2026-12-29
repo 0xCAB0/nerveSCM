@@ -258,20 +258,106 @@ defmodule ScmRecord.FieldDiagnosticsTest do
       assert settings["measured"] == %{}
     end
 
-    test "an explicit wire measurement lands in the measured tier only" do
-      runtime = %{
-        "source" => ["synthetic-scope"],
-        "com1" => %{"baud" => 115_200, "bits_per_byte" => 8},
-        "wire_baud_measured" => 115_200
+    test "a wire baud declared inside the software section is rejected" do
+      runtime = %{"source" => ["synthetic-scope"], "wire_baud_measured" => 115_200}
+      document = doc([sample("T01")], %{"runtime_serial" => runtime})
+      error = {:measurement_in_software_section, "runtime_serial.wire_baud_measured", 115_200}
+
+      assert {:error, ^error} = FieldDiagnostics.line_settings(document)
+      assert {:error, ^error} = FieldDiagnostics.report(document)
+    end
+
+    test "an independent electrical measurement fills the measured tier with its own provenance" do
+      measurement = %{
+        "baud" => 115_200,
+        "evidence" => %{
+          "source" => ["synthetic-scope"],
+          "observed_at" => "2026-01-01T10:00:00Z",
+          "confidence" => "synthetic instrument reading"
+        }
       }
 
       assert {:ok, settings} =
                FieldDiagnostics.line_settings(
-                 doc([sample("T01")], %{"runtime_serial" => runtime})
+                 doc([sample("T01")], %{"electrical_measurement" => measurement})
                )
 
       assert settings["measured"]["baud"] == 115_200
-      assert settings["measured"]["evidence"]["source"] == ["synthetic-scope"]
+
+      assert settings["measured"]["evidence"] == %{
+               "source" => ["synthetic-scope"],
+               "observed_at" => "2026-01-01T10:00:00Z",
+               "confidence" => "synthetic instrument reading"
+             }
+
+      # The software-reported tier keeps its own, separate evidence.
+      assert settings["software_reported"]["evidence"]["source"] == ["synthetic-wmi"]
+
+      assert {:ok, report} =
+               FieldDiagnostics.report(
+                 doc([sample("T01")], %{"electrical_measurement" => measurement})
+               )
+
+      assert report.line_settings["measured"]["baud"] == 115_200
+    end
+
+    test "a measurement whose source is also a software source is not independent" do
+      measurement = %{
+        "baud" => 115_200,
+        "evidence" => %{
+          "source" => ["synthetic-wmi"],
+          "observed_at" => "2026-01-01T10:00:00Z",
+          "confidence" => "synthetic host query"
+        }
+      }
+
+      assert {:error, {:measurement_not_independent, ["synthetic-wmi"]}} =
+               FieldDiagnostics.line_settings(
+                 doc([sample("T01")], %{"electrical_measurement" => measurement})
+               )
+
+      # Configured-value sources count as non-independent as well.
+      configured_source = put_in(measurement["evidence"]["source"], ["synthetic-registry"])
+
+      assert {:error, {:measurement_not_independent, ["synthetic-registry"]}} =
+               FieldDiagnostics.line_settings(
+                 doc([sample("T01")], %{"electrical_measurement" => configured_source})
+               )
+    end
+
+    test "a measurement without complete provenance is not admitted" do
+      valid = %{
+        "source" => ["synthetic-scope"],
+        "observed_at" => "2026-01-01T10:00:00Z",
+        "confidence" => "synthetic instrument reading"
+      }
+
+      cases = [
+        {%{"baud" => 115_200}, {:evidence_must_be_a_map, nil}},
+        {%{"baud" => 0, "evidence" => valid}, {:baud, 0}},
+        {%{"baud" => "not-a-number", "evidence" => valid}, {:baud, "not-a-number"}},
+        {%{"baud" => 115_200, "evidence" => Map.delete(valid, "source")}, {:invalid_source, nil}},
+        {%{"baud" => 115_200, "evidence" => Map.put(valid, "source", [])}, {:invalid_source, []}},
+        {%{"baud" => 115_200, "evidence" => Map.put(valid, "source", [""])},
+         {:invalid_source, [""]}},
+        {%{"baud" => 115_200, "evidence" => Map.delete(valid, "observed_at")},
+         {:observed_at, nil}},
+        {%{"baud" => 115_200, "evidence" => Map.delete(valid, "confidence")}, {:confidence, nil}},
+        {%{"baud" => 115_200, "evidence" => Map.put(valid, "tool", "synthetic")},
+         {:unknown_evidence_fields, ["tool"]}}
+      ]
+
+      for {measurement, detail} <- cases do
+        assert {:error, {:invalid_electrical_measurement, ^detail}} =
+                 FieldDiagnostics.line_settings(
+                   doc([sample("T01")], %{"electrical_measurement" => measurement})
+                 )
+      end
+
+      assert {:error, {:invalid_electrical_measurement, {:section_must_be_a_map, 115_200}}} =
+               FieldDiagnostics.line_settings(
+                 doc([sample("T01")], %{"electrical_measurement" => 115_200})
+               )
     end
 
     test "extracted settings pass the capture manifest contract" do

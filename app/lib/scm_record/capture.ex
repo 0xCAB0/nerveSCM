@@ -371,9 +371,53 @@ defmodule ScmRecord.Capture do
     |> Enum.sort_by(& &1.capture_id)
   end
 
-  @doc "The private capture directory (git-ignored by project policy)."
+  @doc """
+  The private capture directory (git-ignored by project policy). An explicit
+  `:capture_dir` setting wins; otherwise it is `<repository root>/.private/captures`,
+  with the root located from this application's own position, so the result does
+  not depend on the working directory (`app/` and the repository root resolve
+  to the same directory).
+  """
   def capture_dir do
-    Application.get_env(:scm_record, :capture_dir, ".private/captures")
+    case Application.get_env(:scm_record, :capture_dir) do
+      nil -> default_capture_dir()
+      dir when is_binary(dir) -> Path.expand(dir)
+    end
+  end
+
+  # The default is anchored to the repository, not to the working directory:
+  # the repository root is the nearest ancestor of this application that owns
+  # a Git directory, and the capture directory is `<root>/.private/captures`
+  # (D26: all private material lives under the single ignored root). Without
+  # such an ancestor (an unpackaged copy) the reviewed layout `app/` inside
+  # the repository is assumed. An explicit `:capture_dir` (ideally absolute)
+  # always wins.
+  @default_capture_dir ".private/captures"
+  @ancestor_search_limit 16
+
+  defp default_capture_dir do
+    Path.join(repository_root(), @default_capture_dir)
+  end
+
+  defp repository_root do
+    app_dir = Application.app_dir(:scm_record)
+    find_repository_root(Path.expand(app_dir), 0)
+  end
+
+  defp find_repository_root(dir, depth) when depth < @ancestor_search_limit do
+    if git_marker?(dir) do
+      dir
+    else
+      find_repository_root(Path.dirname(dir), depth + 1)
+    end
+  end
+
+  defp find_repository_root(app_dir, _depth),
+    do: Path.expand(Path.join(app_dir, Path.join("..", "..")))
+
+  defp git_marker?(dir) do
+    marker = Path.join(dir, ".git")
+    File.dir?(marker) or File.regular?(marker)
   end
 
   defp read_bounded(path) do

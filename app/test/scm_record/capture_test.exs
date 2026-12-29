@@ -14,6 +14,47 @@ defmodule ScmRecord.CaptureTest do
   alias ScmRecord.Capture.Manifest
   alias ScmRecord.ReplayTest.TmpJson
 
+  describe "capture directory resolution (repository-anchored)" do
+    test "the default is anchored to the repository root, not the working directory" do
+      # The test process runs from `app/`. A working-directory-relative default
+      # would resolve inside `app/`; the repository-anchored one must not.
+      # (The working directory itself is deliberately not changed here: doing
+      # so from an async test disturbs other async tests.)
+      root = repository_root_of(File.cwd!())
+      expected = Path.join(root, Path.join(".private", "captures"))
+
+      assert Capture.capture_dir() == expected
+      assert Path.type(Capture.capture_dir()) == :absolute
+
+      if File.cwd!() != root,
+        do: refute(Capture.capture_dir() == Path.expand(".private/captures"))
+    end
+
+    test "an explicit :capture_dir setting wins and is expanded" do
+      previous = Application.fetch_env(:scm_record, :capture_dir)
+      on_exit(fn -> restore_env(previous) end)
+
+      Application.put_env(:scm_record, :capture_dir, "/synthetic/absolute/captures")
+      assert Capture.capture_dir() == "/synthetic/absolute/captures"
+
+      Application.put_env(:scm_record, :capture_dir, "synthetic/relative")
+      assert Capture.capture_dir() == Path.expand("synthetic/relative")
+    end
+
+    defp repository_root_of(dir) do
+      marker = Path.join(dir, ".git")
+
+      if File.dir?(marker) or File.regular?(marker) do
+        Path.expand(dir)
+      else
+        repository_root_of(Path.dirname(dir))
+      end
+    end
+
+    defp restore_env({:ok, value}), do: Application.put_env(:scm_record, :capture_dir, value)
+    defp restore_env(:error), do: Application.delete_env(:scm_record, :capture_dir)
+  end
+
   # A constructed candidate frame (938880 §5.3 candidate framing), used as
   # the "raw recording" bytes in these contract tests.
   @raw_bytes <<0x10, 0x02, 0x02, 0x0E, 0x20, 0x00, 0xFE, 0x54, 0x00, 0x00, 0x36, 0x00, 0xB5, 0x00,

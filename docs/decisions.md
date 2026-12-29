@@ -453,6 +453,83 @@ no disk image, no live traffic. D4 and D6–D7 remain unresolved and unaffected.
   FieldDiagnostics) are separate follow-ups and did not block this collection.
   No code was changed and no private material was committed by this session.
 
+## Sprint 3A.1 decisions (2026-12-29) — offline protocol identification
+
+### D29 · Protocol hypotheses re-ranked, none selected; channel hypothesis leads
+
+Implemented on baseline `ba38d0c`. Entirely offline: sealed extraction delivery
+read only (seal re-verified), manuals and private snapshots re-read, PE
+import/export tables parsed **as data**. No SSH reconnection, no legacy binary
+executed, no serial/CNC interaction, no trace import. Private technical report:
+`.private/reports/sprint3a1-protocol-identification-2026-12-29/` (git-ignored).
+
+* **Parameter interpretation re-validated.** Every decoded value of the D28
+  backup was re-derived from the rendered manual pages (edition /C, printed
+  pages 9-26 and 10-12…10-25). All confirmations hold: PLC language selection,
+  both UNI-TELWAY roles without an assigned line, and the manufacturer-tool
+  link on the COM line at the rate/format of the host-reported active profile.
+  Two nuances are recorded: the communication-parameter byte does **not**
+  select Intel/Motorola word order in this edition (the diagram marks the
+  remaining bit as not significant), so D6–D7 stay unresolved; and the 115 kB
+  rates are documented for the Power family only from the 2002 parameter
+  manual (the 1998 tool readme limits them to another model).
+* **Channel identified and documented.** The link is the controller parameter
+  named for the manufacturer's PLC tool; the installation manual describes a
+  dedicated RS-232 cable for the manufacturer's tools; the PC-side tool readme
+  documents the selection string, that the line is the "console line", and that
+  the PC serial line is configured through the communication driver's
+  management utility (default rate below the active one, with driver
+  self-adaptation). The on-wire format of this link is **not documented** in
+  the corpus.
+* **Static dependency chain (files only).** Import tables show the operator
+  application loading, transitively, its CNC-interface library, a request
+  library with UNI-TE-style service names (identification, object read,
+  program status, file transfer), a block-decoding library, a unit API that
+  exports the tool-link selection function, a transport library of the
+  UNI-TELWAY family, and a network layer holding the installed driver's device
+  path. The application also imports a second, direct serial library. This
+  proves load-time dependency and text presence — not runtime behaviour.
+* **Hypothesis status (evidence matrix in the private report):**
+  * Manufacturer-tool link as the channel — **leading hypothesis**;
+    supported by configuration on both ends, no direct contradiction, limited
+    by the backup's age and the absence of recorded bytes.
+  * UNI-TELWAY bus framing on the line — **kept, no longer the default
+    reading**: the PC stack is of that family, but the backup assigns the
+    controller's bus roles no line and the integration manual calls an RS-232
+    connection point-to-point. PC-side stack, channel and application services
+    are compatible layers, not rivals.
+  * UNI-TE application services on the link — **candidate**, named in the
+    application's request library; the UNI-TE manual is scoped to another
+    model, and export names are not wire codes.
+  * Block-decoding library as a separate protocol — **reclassified as a
+    sub-layer**, not a competing wire hypothesis.
+  * FIPWAY/XIP, HSL, DNC1, direct serial — unset or undocumented in the
+    material read; recorded as open.
+* **No protocol selected.** The existing candidate parser is unchanged; D4 and
+  D6–D7 remain open. The D28 "both kept open" wording is superseded by this
+  ranking; the Sprint 3B hold is unchanged.
+* **Pending inventory items.** Two tool-kit directories and the remaining
+  application directories are closed as not required for protocol
+  identification (development/resource material); the legacy tool-kit item is
+  closed by proxy (install log plus corpus installer members) with the
+  on-PC binaries left uncopied; current driver service parameters stay
+  pending on-site. Coverage gaps are listed in the private report.
+* **Engineering fixes (D28 §9 follow-ups).** (1) `capture_dir/0` defaults to
+  `<repository root>/.private/captures`, the root being located from the
+  application's own position, so it no longer depends on the working
+  directory; an explicit setting still wins. (2) The `measured` line-settings
+  tier is filled only from an independent document section carrying its own
+  source list, observation time and confidence, with sources disjoint from
+  the software-reported and configured sources; a measurement declared inside
+  the host-software section is rejected. Both covered by regression tests.
+* **Sprint 3B recommendation: not ready.** The channel hypothesis gives the
+  observation plan a concrete target, but no recorded bytes exist and the
+  link's wire format is undocumented. Prerequisites are unchanged (approved
+  plan, owner approval, CNC-technician review, authorized recording with
+  provenance, direction and timing), ideally preceded by a newer attributable
+  parameter backup and vendor documentation for the tool link. No hardware
+  purchase is justified yet.
+
 ## D1 · Private material location
 
 The README's proposed layout (`.private/originals`, `.private/research`) was
