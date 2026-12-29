@@ -345,6 +345,41 @@ removing cross-tree duplication:
   root, pre-commit ignore/status checks, bundle/corpus integrity, and
   byte-identity-before-dedup.
 
+## Operational / host-access decision (2026-12-28) — outside engine scope
+
+### D27 · Read-only SSH host inspection (sanitized; operational detail stays private)
+
+**Operational, not an engine/sprint decision.** To gather environment context
+about the CNC host, a read-only SSH inspection path was established. This does
+not change the engine's offline guarantees and is not part of any sprint; D4
+and D6–D7 remain unresolved and unaffected.
+
+* **Server choice:** freeSSHd authenticated but could not launch a shell
+  ("Failed to execute process"). It was replaced with **Bitvise SSH Server
+  9.66**, the last release supporting Windows XP (free for personal
+  non-commercial use).
+* **Shell limitation:** the SSH login is a Bitvise **virtual account**, served
+  by **BvShell**, Bitvise's built-in virtual shell. BvShell can read/list files
+  but **cannot execute Windows binaries** (`cmd.exe`, `systeminfo` are
+  unavailable). A real `cmd.exe` session would require a real Windows account
+  with the terminal shell set accordingly; that was not configured.
+* **Sanitized findings:** the host runs **32-bit Windows XP SP3**. The NUM
+  PCToolKT PC tool kit and a UNITELWAY/XWAY driver are present, consistent with
+  the evidence corpus. No paths, configuration contents, versions or
+  addressing are recorded here.
+* **Scope compliance:** inspection was **read-only file/listing over SSH
+  only**. No CNC binary was executed, no serial/UART/protocol interaction, no
+  writes, no PLC/NC or device configuration. The legacy-driver rule (reference
+  only, never execute) was respected.
+* **Data handling (D26):** operational detail — addressing, credential
+  location, host keys and the full reconnaissance — is kept in the git-ignored
+  `.private/reports/ssh-xp-access-2026-12-28.md`, readable on disk by a local
+  reviewer. This tracked note is intentionally redacted so nothing confidential
+  enters git or the GitHub remote.
+* **Outstanding:** live system queries (exact build, running services, IP
+  configuration, installed programs) need a real `cmd.exe` account and were not
+  performed.
+
 ## D1 · Private material location
 
 The README's proposed layout (`.private/originals`, `.private/research`) was
