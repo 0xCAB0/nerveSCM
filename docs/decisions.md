@@ -380,6 +380,79 @@ and D6–D7 remain unresolved and unaffected.
   configuration, installed programs) need a real `cmd.exe` account and were not
   performed.
 
+## Operational / documentary-extraction decision (2026-12-29) — outside engine scope
+
+### D28 · XP documentary extraction (sanitized; evidence and inventory stay private)
+
+**Operational, not an engine/sprint decision.** Executed the owner's private
+extraction order of 29-Dec-2026 (revision 1, reviewed base `f65d83d`) over the
+D27 access path: collection of *already existing* technical files on the
+operator PC, read-only, to answer XP-01…XP-06. No new export from the control,
+no disk image, no live traffic. D4 and D6–D7 remain unresolved and unaffected.
+
+* **Method and identity:** SFTP with the existing virtual account (the D27
+  shell limitation was not extended or reconfigured). Server identity was
+  verified against the private 28-Dec reference before any transfer; each
+  batch opened and closed its own connection. No write was attempted or
+  tested, nothing was uploaded to the PC, no Windows program, console, tunnel
+  or service was touched, no serial port or CNC interface was opened, no
+  legacy binary was executed, loaded or registered.
+* **Coverage:** 48 technical files copied one at a time with neutral ids;
+  remote size before == after == local size for all 48 (stable). 70 manifest
+  candidates in total: the remainder are listing-only, excluded by rule
+  (designs, production reports, a complete database), not-located or pending,
+  each with its reviewed scope declared. Listings were limited to product and
+  export locations already identified in the private access note and corpus;
+  the disk was never traversed wholesale.
+* **Sanitized findings:** (1) an attributable NC parameter backup exists in
+  the PC tool's machine directory (dated Sept 2025; a backup, **not** a live
+  read): it records the built-in PLC language selection and the serial-link
+  parameter blocks. In that backup the UNI-TELWAY master and slave functions
+  have **no line assigned** (factory defaults), while the manufacturer-tool
+  link is configured on the COM line at the same rate and format as the
+  host-reported active profile of the 27-Dec visit — the first configured
+  CNC-side source consistent with that observation. (2) The four on-disk
+  application configurations are byte-identical to the corpus prior copies
+  (one lacked a prior reference and matches the private installation copies);
+  an older corpus variant differs and does not represent the live installation.
+  (3) The indexed application components and the communication driver at its
+  service location are byte-identical to the private static references;
+  version resources were read locally, statically, without execution.
+  (4) A pre-existing communication event trace covers the visit day but ends
+  **before** the counter-discontinuity window; no saved report covers that
+  window, so the cause of the counter drop remains **unknown**. The trace was
+  documented, not imported into the engine. (5) No firmware/options
+  identification report exists in the authorized scope; recorded tool
+  metadata fields are preserved uninterpreted.
+* **Hypotheses kept open:** the backup's unassigned master neither confirms
+  nor refutes the earlier "CNC as polling master" hypothesis; both are
+  retained until an authorized recording or a newer attributable backup
+  distinguishes them. The backup's currency against the current controller
+  state is unproven. Screen PLC application version is not firmware.
+* **Limits declared:** equality with remote originals rests on direct
+  transfer + size + stability (the server offers no independent remote hash);
+  remote dates are as presented, zone unverified; acquisition UTC is recorded
+  per batch window, not per file; parameter decodings were cross-checked
+  against the corpus parameter manual (edition verified) including a visual
+  check of the printed bit diagram.
+* **Data handling (D26):** the sealed delivery — raw copies, manifest,
+  comparison, private report, shareable summary and SHA256SUMS — lives only in
+  the git-ignored run directory `.private/reports/xp-20261229T155405Z-tiEWpQ/`,
+  readable on disk by a local reviewer. This tracked note is intentionally
+  redacted (no paths, configuration contents, versions, addressing or
+  credentials) so nothing confidential enters git or the GitHub remote.
+* **Outstanding:** firmware/options and current parameter currency need an
+  existing, dated, attributable technical backup from the on-site team or
+  SCM; current service parameters, loaded modules and COM1 ownership need an
+  existing execution report or a separately authorized query; the
+  discontinuity cause and protocol validation stay behind the Sprint 3B
+  gates (approved observation plan, owner approval, CNC technician review,
+  authorized recording with provenance and timing); trace import awaits the
+  same authorization. The order's §9 engineering notes (relative capture-dir
+  root; independent provenance for electrical measurements in
+  FieldDiagnostics) are separate follow-ups and did not block this collection.
+  No code was changed and no private material was committed by this session.
+
 ## D1 · Private material location
 
 The README's proposed layout (`.private/originals`, `.private/research`) was

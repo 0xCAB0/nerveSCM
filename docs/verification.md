@@ -458,3 +458,77 @@ untouched.
 * `mix regression` after the consolidation: **174 tests, 0 failures**
   (the engine never depended on private paths; `PrivacyTest` and
   `ArchitectureTest` still pass).
+
+## XP documentary extraction (2026-12-29, D28)
+
+Executed the private extraction order (revision 1) over the D27 access path;
+read-only SFTP with the existing virtual account. Sanitized decision in D28;
+all evidence, the inventory and the reports stay in the git-ignored run
+directory `.private/reports/xp-20261229T155405Z-tiEWpQ/`. No code was changed.
+
+### Preparation and identity (actual)
+
+* Local revision at start: `f65d83d372adfec53b9a04e6e7ede242a982e458` —
+  identical to the order's reviewed base; working tree clean; no
+  checkout/pull/reset/cleanup performed.
+* Run directory created with the order's Bash block (umask 077);
+  `git check-ignore -v` confirmed `.private/` coverage for the manifest and
+  the run dir; `git ls-files -- .private/` empty; no symlinks in `.private`
+  or `.private/reports`.
+* Server host keys compared programmatically against the private 28-Dec
+  reference (RSA and ECDSA both matched); only the match result was logged,
+  no key material reproduced. Strict host-key checking kept enabled.
+
+### Integrity evidence (actual)
+
+* Evidence corpus `sha256sum -c SHA256SUMS`: **95/95 OK before and 95/95 OK
+  after** the session. Signed 27-Dec bundle: **53/53 OK before and after**.
+* Historical driver-parameter export F01 identified by the order's reference:
+  621 bytes, SHA-256 `1fbd8a87…` — local bundle copy matches; used only as a
+  historical identifier, no new registry export was made.
+* **48/48 copies stable**: remote size before == after == local bytes
+  (programmatic check of the transfer logs); SHA-256 computed locally for
+  every copy; no unstable copy, incidents directory empty.
+* Byte comparisons (`cmp`) against the corpus: the four configurations match
+  the prior copies (one without prior reference matches the private
+  installation copies); the four indexed components and the service-location
+  driver match the private static index hashes; an older corpus variant is a
+  different build. Details and field-level diffs are in the private
+  `analysis/comparacion.md`.
+* Parameter decodings cross-checked against the corpus parameter manual
+  (edition verified on the title page); the communication-parameter bit
+  layout was additionally verified visually on the printed diagram page.
+
+### Closing verification (actual)
+
+* `manifest.tsv`: 70 rows, exact required header; states — copiado 48,
+  solo_listado 10, excluido 6, no_localizado 2, pendiente 4; one row per
+  copy, every copy hashed, raw inventory in exact correspondence.
+* The order's Python inventory checker passed ("Inventario verificado");
+  delivery `SHA256SUMS` generated and re-checked: **80/80 OK**; `end-utc.txt`
+  written; sealed directory left intact afterwards.
+* Privacy scan of copied texts for credentials/users/licenses/customer
+  strings: no matches; production reports and the complete database were
+  excluded by content; the shareable summary carries no paths, names,
+  access data, designs, serials, private values or configuration fragments.
+* `git check-ignore -v` on the run manifest, `git ls-files -- .private/`
+  empty and `git status --short --untracked-files=all` reviewed before
+  commit; only the two tracked engineering logs change.
+* `mix regression` after the docs update: **174 tests, 0 failures**
+  (Elixir 1.19.7 / Erlang/OTP 28, pinned toolchain; locks unchanged).
+
+### Limitations / outstanding (carried to D28)
+
+1. Remote originals have no independent server-side hash; equality rests on
+   direct transfer, size and before/after stability.
+2. Remote timestamps are as presented (zone unverified; year inferred for
+   recent dates from the listing format); acquisition UTC is per batch
+   window.
+3. The parameter backup is dated Sept 2025 and is not a live read; firmware,
+   options and current parameter currency remain outstanding (on-site/SCM
+   existing backup). Loaded modules, current service parameters and COM1
+   ownership remain pending an existing execution report or a separately
+   authorized query.
+4. The counter-discontinuity window has no saved-report coverage; cause
+   unknown. The event trace was documented but not imported; Sprint 3B gates
+   unchanged. D4 and D6–D7 stay open.
