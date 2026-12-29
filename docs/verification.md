@@ -1,9 +1,9 @@
 # Verification — SCM Record 132 TV
 
-Evidence log for the offline milestones. Everything below was actually
-executed on the development host unless explicitly marked otherwise. Nothing
-in any sprint touched a machine, a serial port, a legacy binary or the
-network (beyond the one-time locked dependency fetch recorded in Sprint 2).
+Evidence log for the [implementation roadmap](../ROADMAP.md). Application
+regressions run offline. The separate XP host inspections and field notebook
+checks below identify their scope explicitly. No test opened a serial port,
+executed a legacy binary or sent a CNC request.
 
 > **Reading note:** the Sprint 1 section describes the project as it was
 > then (74 tests, zero dependencies, empty supervision tree). Those counts
@@ -613,3 +613,59 @@ file as the single authority.
    authorized query.
 4. Sprint 3B stays on hold: approved observation plan, owner approval,
    CNC-technician review and an authorized recording are still required.
+
+## 2026-12-29 · Calibration notebook and XP preflights (D30)
+
+* The operator confirmed Windows command execution. Local SSH configuration
+  and known-host fingerprints were checked against the private reference.
+  Three separately authorized, one-shot host checks were made. The first
+  returned only a clock line on stdout; its stderr was not retained. The
+  standalone WMIC request returned no counters and a Windows administrator
+  requirement on stderr. A fresh, non-multiplexed login after the operator
+  reported a group change returned the same denial. All three statuses were
+  zero. The guard rejects the clock-only and permission-denied responses.
+* After a subsequent operator-reported security context update, one more
+  authorized idle check succeeded. The existing Linux authentication helper
+  was restricted to its owner with approval. A foreground OpenSSH master
+  used that helper for this check only; the recorder's fixed command ran
+  through the control socket. Two instances returned both character counts
+  and all four error fields. One baseline included a nonzero cumulative
+  serial overrun count. Timing and cause unknown. The master exited and its
+  socket was removed. No sampling loop or interactive remote shell was left
+  open. This check alone did not exercise repeated queries.
+* Private preflight artifacts and manifests were checked for Git exclusion
+  and SHA-256 integrity. No effective group verification, current port
+  mapping, clock synchronization or host-load validation. No serial port
+  opened, device request, software installation or XP privilege change by
+  the recorder.
+* `python3 -B ../tools/test_calibration.py -b` from `app/`: **14 tests
+  passed**. Synthetic cases cover cumulative error display and unknowns,
+  partial and denied responses, multiple instances, missing errors,
+  decreases, monotonic timing, one-shot and
+  bounded sampling, exclusion of concurrent sessions, cancellation,
+  failure fallback and private journal integrity. Separate pseudo-terminal
+  exercises with local, simulated-denied and simulated-valid inputs each
+  verified ten keyboard markers, ignored an arrow key, finalized on `q`
+  and restored terminal settings.
+* Elixir 1.19.7 / Erlang/OTP 28: `mix regression` **179 tests, 0 failures**.
+  Application sources, dependencies and lockfiles unchanged. The separate
+  Python utility is outside the Mix test suite. No serial payload or
+  protocol inference was produced.
+
+### Offline review of the subsequent operator-marked journal
+
+The closed short run contained 15 successful XP host snapshots and two
+operator markers. All 17 artifacts matched their manifest sizes and hashes.
+An independent offline read compared every WMI counter with the JSONL
+records, checked all CSV rows, and recomputed the rates from receipt
+intervals. Both instances remained present. The prior nonzero overrun
+count stayed constant; no other error count changed and no counter
+decrease was observed. No new XP connection was made for this review.
+
+Three intervals were entirely before the start marker, nine entirely
+inside, two crossed markers and none lay entirely after completion.
+The short baseline, uncertain query timing and lack of post-run intervals
+limit the comparison. Sampling for the full time limit, host load, current
+port mapping, payload integrity and calibration success remain unverified.
+The private report and derived interval table are under `.private/reports/`
+in the directory named for the source journal. No input files were changed.

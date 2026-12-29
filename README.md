@@ -8,20 +8,17 @@ and all machine safety functions stay untouched.
 application that explains *synthetic, derived or previously recorded*
 NUM UNI-TELWAY / UNI-TE data. It is **not** connected to any machine:
 there is no serial port, UART, socket-to-device, discovery, transmit
-path, PLC/NC write or device configuration anywhere in the codebase
+path, PLC/NC write or device configuration in the application
 (enforced by `ScmRecord.PrivacyTest` and `ScmRecord.ArchitectureTest`).
+The separate [field notebook](#calibration-field-notes) runs on Linux.
+It defaults to local keypresses; its optional XP host counters stay outside
+the application and replay pipeline.
 
-**Status:** Sprint 3A (capture-ingestion hardening) implemented on top of
-the reviewed Sprint 2 prototype, plus the 2026-12-28 continuation that
-incorporates the 27 December field findings (three-tier line settings,
-host-counter diagnostic metadata with epoch handling). The protocol
-structures are *candidates* transcribed from the printed manuals
-(NUM 938880/2, en-938914/0); no timestamped byte capture from this machine
-has validated them yet — host WMI activity counters are metadata, not
-traffic. Sprint 3B (empirical analysis of an authorized recording) is
-blocked until the observation plan is approved and a recording is
-available. See `docs/decisions.md`, `docs/verification.md` and
-`sprint3_readiness_review.md`.
+**Status:** Sprints 1 and 2 reviewed; Sprint 3A, 3A.1 and the calibration
+notebook are implemented and awaiting review. No timestamped serial byte
+recording from this machine has validated the protocol candidates. Sprint
+3B remains blocked. See the [implementation roadmap](ROADMAP.md) for the
+review checklist, supporting evidence and remaining prerequisites.
 
 > Historical note: this README originally described an empty Sprint 1
 > starter (generate the lock, `mix new app`, zero dependencies, import the
@@ -36,6 +33,7 @@ available. See `docs/decisions.md`, `docs/verification.md` and
 ```text
 ├── flake.nix / flake.lock      # pinned BEAM toolchain (never update silently)
 ├── README.md / AGENTS.md
+├── ROADMAP.md                  # sprint status, review checklist and next steps
 ├── sprint3_readiness_review.md # independent Sprint 3 readiness review
 ├── app/                        # Mix app :scm_record (engine + local viewer)
 │   ├── lib/scm_record/         # pure replay/protocol/state engine + Observer
@@ -43,6 +41,7 @@ available. See `docs/decisions.md`, `docs/verification.md` and
 │   ├── test/                   # ExUnit suites; synthetic fixtures only
 │   ├── mix.exs / mix.lock      # locked viewer dependencies
 │   └── config/                 # dev/test only; no production config
+├── tools/                      # standalone calibration notes and XP host metadata
 ├── docs/                       # tracked engineering logs ONLY (D1/D26):
 │   └── decisions.md / verification.md
 └── .private/                   # never commit: ALL private material (D26)
@@ -50,7 +49,7 @@ available. See `docs/decisions.md`, `docs/verification.md` and
     │                           # docs, SCM/Xilog setup, legacy driver (ref only)
     ├── context-2026-12-27/     # signed 27-Dec field bundle (SHA256-verified)
     ├── reports/                # generated private analyses
-    ├── captures/               # reserved recorded-analysis source
+    ├── captures/               # private field journals and recording sources
     └── …                       # raw pastes, bundle archive
 ```
 
@@ -93,6 +92,63 @@ The dev viewer binds loopback only; tests run with `server: false`. The
 config secrets are explicit dev/test placeholders, not credentials. There
 is no production deployment.
 
+## Calibration field notes
+
+Use a separate observer at the Linux terminal. From `app/` in the development
+shell, run `python3 ../tools/calibration.py`. This starts **local markers only**
+without SSH. Use lowercase single keys without Enter:
+
+| Key | Observation |
+|---|---|
+| `b`, `1` | Baseline, calibration started |
+| `x`, `y`, `z` | Axis observed |
+| `h`, `a`, `w` | HOLD, alarm, white button |
+| `m`, `c` | Other marker, calibration complete |
+| `?`, `q` | Show help, save and quit |
+
+`c` records an observation; `q` ends the journal. Nothing here operates the
+machine. Each marker is timestamped in Linux UTC and monotonic elapsed time
+and flushed to `events.jsonl` in a fresh `.private/captures/calibration-…/`
+directory. A normal stop or Ctrl-C also writes `timeline.csv` and finalizes
+`manifest.json` with counts and SHA-256 hashes. `closed: false` indicates
+an unfinished journal. Keep these records private and out of replay.
+
+**Optional host diagnostics (D30):** A 29 Dec preflight and a short
+operator-marked run returned valid XP host counters. The full 15-minute
+limit and host load remain unverified on XP. Use local markers unless an
+authorized preflight has succeeded. A working `cmd.exe` and exit code 0
+alone are insufficient. Do not change privileges or install software for a
+calibration run.
+
+Only with owner approval and technician review of the specific action:
+
+* `python3 ../tools/calibration.py --check --reviewed` requests **one** idle
+  host snapshot and exits. Check for “One valid host snapshot”.
+* `python3 ../tools/calibration.py --counters --reviewed` manually starts
+  host sampling plus markers. One foreground OpenSSH connection uses the
+  existing `xp` alias and known host keys. Enter credentials only at the
+  OpenSSH prompt. Each fixed Windows WMI query gets a separate command
+  channel on that connection. There is no interactive administrator shell,
+  keypress forwarding or SSH login hook.
+* Queries run sequentially, at least 5 seconds after the preceding reply,
+  for at most 15 minutes. A denial, timeout, invalid response, instance
+  change or disconnect stops polling without retry. Local markers remain
+  available until `q`. Stop the observer immediately if requested or if PC
+  responsiveness changes. Never rely on this tool for safety decisions.
+
+`P1`, `P2`, … identify WMI instances in sorted name order within a run;
+they imply no COM numbering. RX/TX are cumulative host character counts.
+Rates use Linux receipt intervals and include query latency uncertainty.
+A counter decrease starts a fresh epoch with no rate across the break.
+Error counts are cumulative. A nonzero baseline cannot date an error.
+A dash on screen or blank error field in CSV means unobserved.
+Raw successful WMI replies are preserved privately as `sample-NNN.bin`.
+No serial messages are collected. These
+journals have their own metadata schema; do not use them as replay manifests.
+
+Run the standalone synthetic tests with `python3 -B ../tools/test_calibration.py -b`.
+They require no SSH connection or field bundle.
+
 ## Using the viewer
 
 The fixture selector lists **synthetic/derived streams only** from
@@ -105,7 +161,7 @@ current observations and separately preserved last-known values.
 
 ## Real recordings (capture rules)
 
-No real capture exists in this project yet. When one is authorized:
+No serial byte recording exists in this project yet. When one is authorized:
 
 1. Raw captures and manifests live **only** in the git-ignored private
    capture directory (default `<repository root>/.private/captures`, located
@@ -160,14 +216,8 @@ No real capture exists in this project yet. When one is authorized:
 
 ## Roadmap
 
-| Phase | Result | Status |
-| --- | --- | --- |
-| 1 | Pure replay/decoder/state engine + fixtures | done, reviewed |
-| 2 | Local replay-only LiveView observer | done, reviewed |
-| 3A | Capture-ingestion hardening (R1–R6), private import, provenance, field-findings metadata | done + 2026-12-28 continuation, pending owner review |
-| 3A.1 | Offline protocol identification from the XP documentary extraction (D29): hypotheses ranked, none selected; two ingestion fixes | done, pending owner review |
-| 3B | Empirical analysis of one authorized recording | blocked: needs approved observation plan + recording |
-| 4 | Pi packaging / production feasibility | later, separately approved; qualified commissioning required |
+See [ROADMAP.md](ROADMAP.md) for completed sprints, the current review,
+Sprint 3B evidence requirements and deferred Pi feasibility work.
 
 Hardware work requires a separately approved plan and a qualified CNC
 engineer's validation. Do not add Circuits.UART, serial transmission,

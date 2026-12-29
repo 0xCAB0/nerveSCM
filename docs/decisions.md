@@ -530,6 +530,47 @@ executed, no serial/CNC interaction, no trace import. Private technical report:
   parameter backup and vendor documentation for the tool link. No hardware
   purchase is justified yet.
 
+### D30 · Calibration field notes and host diagnostic limits (2026-12-29)
+
+The operator demonstrated Windows command execution through the existing
+host account. This updates D27's historical shell finding. Two authorized
+idle preflights and one explicitly requested retry after an operator-reported
+group change produced no valid counters. XP reported an administrator-group
+requirement for WMIC despite returning status 0. The effective Windows
+identity and membership remain unverified. The recorder made no permission
+changes, tried no alternate accounts and started no polling run.
+
+After the operator reported changing the login's Windows security context,
+a separately authorized check returned one valid set of host counters.
+This confirms access to that WMI class for that session. The notebook keeps
+one authenticated connection during sampling, with a fixed command per
+channel and no open interactive shell. Display cumulative error counts even
+on the baseline; an existing count cannot be attributed to calibration.
+
+For the first completed host journal, compare only full intervals within
+each operator-marked window. Keep boundary intervals separate and use
+total character deltas divided by elapsed monotonic time. The observed
+rate ranges overlap, including a pre-start peak. This evidence does not
+justify a rate threshold for identifying calibration or a claim about
+machine state. Unchanged cumulative errors give no time of occurrence.
+
+The standalone Linux notebook defaults to operator markers only. Manual
+start prevents unrelated logins from initiating work. An explicitly
+reviewed host-only mode permits one check or bounded sampling over the
+existing SSH alias. One foreground connection, one fixed WMI query at a
+time, at least five seconds between reply and next request, ten-second
+query timeout, fifteen-minute ceiling, no reconnect. Review applies to
+each action; a preflight does not authorize a calibration run.
+
+Keep operator annotations and host counters in a private journal with
+an independent metadata manifest. Timestamps use Linux UTC and monotonic
+elapsed time; XP synchronization and instance-to-port mapping remain
+unknown. Counter decreases suppress rates across the boundary (D24).
+Errors absent from a sample stay unknown. No serial handles, protocol
+requests, device configuration, application transport or replay ingestion.
+No actual serial bytes have been acquired. Sprint 3B and the hardware
+gates remain unchanged.
+
 ## D1 · Private material location
 
 The README's proposed layout (`.private/originals`, `.private/research`) was
