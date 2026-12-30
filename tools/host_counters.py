@@ -1,4 +1,21 @@
-"""Restricted XP host metadata adapter. No serial handles, data bytes or CNC requests."""
+"""Restricted XP host metadata adapter. No serial handles, data bytes or CNC requests.
+
+Qualification policy (S06 / review V6-V7, decision D33):
+
+  * access success, expected-instance evidence and suitability for rate
+    comparison are three separate results;
+  * `Active` is validated (TRUE/FALSE); a missing value stays unknown
+    (`None`), a malformed value rejects the reply;
+  * the expected-instance policy is run-relative by default (the first
+    successful sample defines the set); an approved plan may tighten it via
+    `Counters(expected={"count": n})` or `expected={"names": [...]}`. No COM
+    port is ever inferred from a P-label;
+  * rates require `Active=TRUE` on both endpoint samples and are withheld
+    across any TRUE/FALSE/unknown change (`rate_withheld`);
+  * an error counter present in one sample and absent in the next breaks
+    error comparability: the gap is marked (`error_gap`), never silently
+    bridged, and no reset time or cause is inferred.
+"""
 
 import fcntl
 import os
@@ -16,6 +33,7 @@ ERRORS = {
     "SerialOverrunErrorCount": "serial_overruns",
 }
 COUNTS = {"ReceivedCount": "rx", "TransmittedCount": "tx", **ERRORS}
+COUNTER_KEYS = set(COUNTS.values())
 INTERVAL = 5
 LIMIT = 15 * 60
 TIMEOUT = 10
@@ -62,25 +80,55 @@ def parse(reply, status):
             if not value or not re.fullmatch(r"[0-9]{1,20}", value):
                 raise Failure("invalid_counter")
             counters[key] = int(value)
+        # Active is validated, never discarded: missing stays unknown, a
+        # malformed value rejects the reply (S06 / V6).
+        active = fields.get("Active")
+        if active is None:
+            counters["active"] = None
+        elif active == "TRUE":
+            counters["active"] = True
+        elif active == "FALSE":
+            counters["active"] = False
+        else:
+            raise Failure("invalid_active_value")
         ports[instance] = counters
     return ports
 
 
 class Counters:
-    """Interval estimates on the Linux receipt clock, in host characters/second."""
+    """Interval estimates on the Linux receipt clock, in host characters/second.
 
-    def __init__(self):
+    `expected` is the approved plan's instance expectation (optional):
+    `{"count": n}` or `{"names": [...]}`. Without it the policy is
+    run-relative: the first successful sample defines the expected set.
+    """
+
+    def __init__(self, expected=None):
         self.previous = {}
         self.last_ms = None
         self.epoch = 1
+        self.expected = expected
+        self._expected_checked = False
+
+    def _check_expected(self, current):
+        if self.expected is None or self._expected_checked:
+            return
+        names = set(current)
+        if "count" in self.expected and len(names) != self.expected["count"]:
+            raise Failure("expected_instance_count")
+        if "names" in self.expected and names != set(self.expected["names"]):
+            raise Failure("expected_instances_not_observed")
+        self._expected_checked = True
 
     def add(self, current, now_ms):
         if self.previous and current.keys() != self.previous.keys():
             raise Failure("instance_set_changed")
+        self._check_expected(current)
         if not self.previous:
             quality = "baseline"
         elif any(value < self.previous[port][key] for port, counts in current.items()
-                 for key, value in counts.items() if key in self.previous[port]):
+                 for key, value in counts.items()
+                 if key in COUNTER_KEYS and key in self.previous[port]):
             self.epoch += 1
             quality = "counter_decrease"
         elif now_ms <= self.last_ms:
@@ -92,9 +140,20 @@ class Counters:
         for i, port in enumerate(sorted(current), 1):
             row = dict(current[port], instance=f"P{i}", quality=quality, epoch=self.epoch)
             if quality == "approximate_host_rate":
-                for key in ("rx", "tx"):
-                    delta = row[key] - self.previous[port][key]
-                    row[key + "_per_s"] = round(delta * 1000 / (now_ms - self.last_ms), 3)
+                # Rates require Active=TRUE on both endpoints; any other
+                # state withholds the rate explicitly (S06 / V6).
+                if current[port].get("active") is True and self.previous[port].get("active") is True:
+                    for key in ("rx", "tx"):
+                        delta = row[key] - self.previous[port][key]
+                        row[key + "_per_s"] = round(delta * 1000 / (now_ms - self.last_ms), 3)
+                else:
+                    row["rate_withheld"] = "active_not_true"
+            # An error counter that disappears breaks error comparability;
+            # mark the gap, never date a reset or infer its cause (V7).
+            missing = sorted(key for key in ERRORS.values()
+                             if key in self.previous.get(port, {}) and key not in current[port])
+            if missing:
+                row["error_gap"] = missing
             rows.append(row)
         self.previous, self.last_ms = current, now_ms
         return rows
