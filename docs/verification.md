@@ -669,3 +669,64 @@ limit the comparison. Sampling for the full time limit, host load, current
 port mapping, payload integrity and calibration success remain unverified.
 The private report and derived interval table are under `.private/reports/`
 in the directory named for the source journal. No input files were changed.
+
+## 2026-12-30 · Review tasks S01–S04 (D31)
+
+Baseline `4f22053`, fixed by `d58b352` (S02), `8be3abb` (S03), `ff140cb` (S04).
+Entirely offline; no XP or CNC contact, no device request, no installation.
+
+### Reproduction (S01)
+
+* Clean detached worktree of `4f22053` outside the repository; Erlang/OTP 28
+  (erts 16.4.0.10), Elixir 1.19.7 from the committed flake; dependencies
+  fetched with the network blocked (proxy pointed at a dead port) and
+  resolved from the local Hex cache against `mix.lock`. `mix regression`:
+  **179 tests, 0 failures**; notebook suite **14 tests, 0 failures**;
+  `git diff --exit-code -- flake.lock app/mix.lock` clean; working tree clean.
+* The same commands on the fixed code: **224 tests, 0 failures** in the full
+  suite and in 8 consecutive seeded runs (`--seed 1…8`), format check and
+  warning-free compile included; locks unchanged.
+
+### Failing regressions before each correction
+
+| Task | New tests | Result before the fix | After |
+|---|---|---|---|
+| S02 · `CaptureEvidenceTest` | 17 | 17 failures (empty/unrelated/altered/duplicated/reordered/unaccounted/gap-spanning exports accepted or unchecked; no evidence-map contract) | 17 pass |
+| S03 · `PairingTest` | 14 | 12 failures (label-only correlation, dangling/future/reused/ambiguous/cross-gap references accepted, example label on recorded data illustrative, no resolver API) | 14 pass |
+| S04 · `BoundaryTest` | 14 | 13 failures (measured tier without evidence accepted; two policies disagreed; relative capture dir accepted; root discovery guessed; no containment, symlink or raw bound checks) | 14 pass |
+
+Existing suites were adjusted only where the reviewed behaviour deliberately
+changed: capture tests now carry an evidence map and an approved temporary
+root (they run synchronously because the approved root is application
+environment); the field-diagnostics measurement tests now assert downgrades
+with reported reasons instead of rejections; one capture test asserts the
+normalized one-element source list. R1–R6 regressions are unchanged and pass.
+
+### Real browser (S01)
+
+`node tools/s01_browser_check.mjs app` drove headless Chromium 158 through
+the DevTools protocol against `127.0.0.1:4100`: **44/44 checks passed** on
+the fixed code, including: replay banner before, during and after a
+disconnect; only the three synthetic fixtures listed; the viewer unreachable
+on the host's non-loopback address; cursor next/back/reset/end/seek; an
+uncorrelated reply withdrawing the current value while last-known history
+keeps it; a gap marking a displayed value stale (labelled synthetic
+construction outside the repository; the committed fixture interleaves a
+withdrawal, so its gap correctly leaves the already-unknown value unknown);
+two independent sessions with their own cursors; disconnect by stopping the
+viewer process group, reconnect after restart with the page returning to the
+empty state and no stale session value shown. The script starts and stops
+everything itself; no listener remained afterwards. Log kept privately
+(`.private/reports/s01-browser-20261230/`). Two earlier script errors (an
+expectation that contradicted D9, and killing the wrong process) were fixed
+in the script, not in the product.
+
+### Limits and outstanding
+
+* V5–V7 (notebook completion accounting, counter qualification, timing
+  visibility) untouched — S05–S06 open; no new XP observation was made.
+* Raw verification is bounded, not streamed; identifier-based independence
+  is not instrument independence; the browser check is automated, not a
+  human operator session; native aarch64 remains untested.
+* Owner disposition (G02) pending; Sprint 3B still blocked on an admitted
+  recording. No protocol claim was made or selected; D4/D6–D7 open.

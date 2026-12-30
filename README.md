@@ -14,11 +14,13 @@ The separate [field notebook](#calibration-field-notes) runs on Linux.
 It defaults to local keypresses; its optional XP host counters stay outside
 the application and replay pipeline.
 
-**Status:** Sprints 1 and 2 reviewed; Sprint 3A, 3A.1 and the calibration
-notebook are implemented and awaiting review. No timestamped serial byte
-recording from this machine has validated the protocol candidates. Sprint
-3B remains blocked. See the [implementation roadmap](ROADMAP.md) for the
-review checklist, supporting evidence and remaining prerequisites.
+**Status:** Sprints 1 and 2 reviewed; Sprint 3A, 3A.1, the calibration
+notebook (D30) and the independent review's tasks S01–S04 (D31: evidence
+admission, recorded pairing, measurement and storage boundaries) are
+implemented and awaiting owner review. No timestamped serial byte recording
+from this machine has validated the protocol candidates. Sprint 3B remains
+blocked. See the [implementation roadmap](ROADMAP.md) for the review
+checklist, supporting evidence and remaining prerequisites.
 
 > Historical note: this README originally described an empty Sprint 1
 > starter (generate the lock, `mix new app`, zero dependencies, import the
@@ -80,8 +82,11 @@ cd app && mix deps.get        # respects app/mix.lock; never update silently
 mix format --check-formatted
 mix compile --warnings-as-errors
 mix test                 # full deterministic offline suite
-mix regression           # alias: all three of the above, one command
+mix regression           # alias: all three of the above, one command (224 tests)
 mix phx.server           # local viewer on http://127.0.0.1:4100/observer
+python3 -B ../tools/test_calibration.py -b   # standalone notebook suite (14 tests)
+node ../tools/s01_browser_check.mjs "$PWD"   # real-browser viewer check (44 checks;
+                                           # host chromium + node; starts/stops the viewer)
 ```
 
 `mix regression` is the offline synthetic-regression command: no network,
@@ -170,8 +175,20 @@ No serial byte recording exists in this project yet. When one is authorized:
    `test/fixtures`, logs or CI artifacts.
 2. A capture manifest (`ScmRecord.Capture.Manifest`, schema version 1)
    identifies the pseudonymous capture id, the untouched raw source
-   (path + SHA-256 + size), acquisition tool/version, **three strictly
-   separated line-setting tiers** — `configured` (registry/INI),
+   (path + SHA-256 + size), acquisition tool/version, and — since D31 — a
+   versioned **evidence map** (`nerveSCM.evidence-map.v1`,
+   `ScmRecord.Capture.Evidence`) binding the raw and derived digests and
+   mapping every record onto raw spans, channels, times and declared losses,
+   so every observed byte is accounted for exactly once. Import refuses
+   empty, unrelated, altered, duplicated, reordered, unaccounted or
+   gap-spanning exports, rechecks the raw source at the end, and accepts
+   only paths inside the approved capture root (no symlink redirection;
+   raw sources are size-bounded). Recorded request/reply pairing is
+   resolved at capture level (`ScmRecord.Replay.Pairing`): a `request_ref`
+   label alone never establishes correlation. Measured settings pass one
+   shared provenance policy (`ScmRecord.Capture.Provenance`). The manifest
+   also carries **three strictly separated line-setting tiers** —
+   `configured` (registry/INI),
    `software_reported` (host-reported active, e.g. WMI; optional) and
    `measured` (electrical wire measurement only) — each with optional
    validated evidence (source/time/confidence), direction-channel
@@ -181,7 +198,9 @@ No serial byte recording exists in this project yet. When one is authorized:
    `ScmRecord.Capture.FieldDiagnostics` (read-only, never payload); it fills
    the `measured` tier only from an independent `electrical_measurement`
    section whose evidence sources differ from the software-reported and
-   configured ones (D29).
+   configured ones (D29); since D31 an unusable measurement leaves the tier
+   empty and is reported as `measured_downgrade` rather than rejecting the
+   legacy document.
 3. `ScmRecord.Capture.import/1` is the read-only import path: it verifies
    the raw source hash/size without modifying it, then loads the derived
    replay stream under the strict import contract (`ScmRecord.Replay`):

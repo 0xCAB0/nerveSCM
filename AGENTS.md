@@ -1,11 +1,13 @@
 # Agent instructions — SCM Record 132 TV
 
-Start with the root README.md. This is an **implemented** offline-only
-Elixir/Phoenix project (Sprint 3A hardening complete plus the 2026-12-28
-field-findings continuation, pending owner review) for a specific
-woodworking CNC: an SCM Record 132 TV with a NUM Power 1040W. The pure
-engine lives in `app/lib/scm_record/`, the replay-only LiveView in
-`app/lib/scm_record_web/`.
+Start with the root README.md, then [ROADMAP.md](ROADMAP.md) for the current
+status and the next decision. This is an **implemented** offline-only
+Elixir/Phoenix project for a specific woodworking CNC: an SCM Record 132 TV
+with a NUM Power 1040W. Sprints 1–2 are reviewed; Sprint 3A, 3A.1 (D29), the
+calibration notebook (D30) and the review tasks S01–S04 (D31) are implemented
+and await owner review (G02). The pure engine lives in `app/lib/scm_record/`,
+the replay-only LiveView in `app/lib/scm_record_web/`, and the standalone
+field tools in `tools/`.
 
 All private owner material lives under `.private/` only (decision D26,
 supersedes D1's location choice): the research corpus `.private/docs/`
@@ -19,19 +21,34 @@ material as the technical reference, never as software to execute.
 
 ## Current state and where to look
 
-- `docs/decisions.md` — D1–D14 (Sprints 1–2, reviewed), Sprint 3A decisions
-  D15–D22 and the 2026-12-28 field-findings decisions D23–D25;
+- [ROADMAP.md](ROADMAP.md) — milestone status, the review task register
+  (S01–S04 done, S05–S06 open), owner decisions and Sprint 3B entry criteria.
+- `docs/decisions.md` — D1–D14 (Sprints 1–2, reviewed), Sprint 3A D15–D22,
+  field findings D23–D25, layout D26, host work D27–D28, protocol ranking D29,
+  the notebook D30 and the evidence/pairing/boundary decisions D31;
   `docs/verification.md` — executed evidence and limitations.
 - `sprint3_readiness_review.md` — the independent review that drove
-  Sprint 3A (findings R1–R6, all addressed with regression tests).
+  Sprint 3A (findings R1–R6, all addressed with regression tests). The
+  30-Dec review (V1–V7) drove D31; its document stays with the owner's
+  material, and V5–V7 (the Python notebook) remain open as S05–S06.
 - `.private/context-2026-12-27/` — the 27 Dec field-visit bundle (private,
   git-ignored): context, photos, registry export, counter CSVs and
   `field-findings.json`. Host WMI settings/counters are **diagnostic
   metadata, never serial payload**; `ScmRecord.Capture.FieldDiagnostics`
   analyzes them read-only and must never feed the protocol engine.
 - `app/test/fixtures/` — committed **synthetic/derived** streams only.
+- Real evidence enters only through `ScmRecord.Capture.import/1`, which since
+  D31 requires a versioned **evidence map** accounting for every raw byte
+  (`ScmRecord.Capture.Evidence`), resolves recorded request/reply pairs
+  (`ScmRecord.Replay.Pairing`), applies one measured-provenance policy
+  (`ScmRecord.Capture.Provenance`) and refuses any path outside the approved
+  capture root. Host counter journals are a different evidence class.
 - Run everything from `app/` inside `nix develop` (or direnv):
-  `mix regression` = format check + warning-free compile + full suite.
+  `mix regression` = format check + warning-free compile + full suite
+  (224 tests); `python3 -B ../tools/test_calibration.py -b` = the standalone
+  notebook suite (14 tests); `node ../tools/s01_browser_check.mjs "$PWD"` =
+  the real-browser viewer check (44 checks, needs host chromium and node,
+  starts and stops the loopback viewer itself).
   Hex 2.8.0 bootstrap is recorded in the README; never update committed
   locks silently.
 

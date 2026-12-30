@@ -571,6 +571,83 @@ requests, device configuration, application transport or replay ingestion.
 No actual serial bytes have been acquired. Sprint 3B and the hardware
 gates remain unchanged.
 
+## Review-task decisions (2026-12-30, D31) — S01–S04 of the independent review
+
+Executed offline on the reviewed baseline `4f22053`. Each correction was
+preceded by failing synthetic regressions (17 + 12 + 13). The application
+architecture, dependency set and both lockfiles are unchanged.
+
+### D31a · S02 (V1) — a versioned evidence map binds export to raw recording
+
+`Capture.import/1` now requires `evidence` in the manifest
+(`nerveSCM.evidence-map.v1`, `ScmRecord.Capture.Evidence`). The map binds the
+raw and derived digests and the transform version, and maps each record to
+one raw span with channel and time. Admission rules: every non-gap record
+owns exactly one span and vice versa; payload bytes must equal the raw bytes
+at the span; records follow ascending raw order without overlapping spans; a
+known direction must map to the span channel through `direction_mapping`;
+span time equals record time; payload, declared losses and container
+header/trailer tile the raw recording exactly once; every loss is marked by
+one gap record placed between its neighbours, and every gap record sits on
+one loss; bytes declared uncertain after a loss are reported as excluded
+record ids. The raw source is rehashed at the end of import. Generic fixture
+loading (`Replay.load_stream`, the synthetic selector) stays permissive. A
+manifest declaring a host-journal schema or a `…not_serial_payload`
+classification is rejected as a different evidence class, whatever its
+filename. Empty exports of intact recordings are rejected.
+
+### D31b · S03 (V2) — recorded pairs are resolved, labels never correlate
+
+`ScmRecord.Replay.Pairing` resolves a reply's `request_ref` at capture level:
+the referenced record must exist, precede the reply, be a request (not
+another reply), be unreused, share the origin, have a known opposite
+direction (measured basis for recorded data), declare a service and object
+that the reply's own declarations agree with, have no gap record between
+them, and — for link-layer request evidence — parse in isolation into
+eligible frames only. A rejected reference decodes with no context, so the
+reply is uncorrelated and withdraws the session's values instead of reviving
+a previous one; the reason is recorded in the decoded notes and exposed via
+`Replay.pairings/1`. An `example` label on recorded data is an annotation,
+never an illustrative machine value. Documented manual examples on
+derived/synthetic records stay illustrative. No transaction rules beyond
+these were invented (the wire is unobserved).
+
+### D31c · S04 (V3–V4) — one measurement policy and a failing-closed boundary
+
+`ScmRecord.Capture.Provenance` is the single policy for a measured setting,
+used by the manifest tier and the field-diagnostics section: empty measured
+maps stay valid; a measurement needs a positive baud and complete non-blank
+evidence whose sources do not appear among configured or software-reported
+sources (compared trimmed, case-folded, whitespace-collapsed, so re-spelled
+aliases are still shared). Manifests reject violations; legacy field
+documents stay readable and report `measured_downgrade` with the tier left
+empty. Identifier distinctness is not instrument independence: a reviewer
+must still confirm that. Storage: root discovery requires a Git marker plus
+the project's `app/mix.exs` signature and otherwise fails with
+`{:capture_root_unresolved, …}` (an archive or foreign build tree is never
+guessed to `/`); an explicit `:capture_dir` must be absolute; the manifest,
+raw source and export must lie inside the approved root and no component
+below it may be a symlink (redirection is refused, not followed); raw
+sources are size-bounded (`:max_raw_bytes`, default 64 MiB) before reading.
+Streaming was not adopted: it would need an open file handle, which the
+library's no-write-path guard forbids. Larger recordings need a separately
+reviewed importer.
+
+### D31d · S01 — reproduction and real-browser evidence
+
+Clean locked worktree of `4f22053`: dependencies resolved offline from the
+Hex cache (network blocked), 179 + 14 tests green, locks unchanged. The fixed
+code was re-verified the same way. A real headless Chromium drove the
+loopback viewer through the DevTools protocol (`tools/s01_browser_check.mjs`,
+host tools only, no project dependency): 44 checks covering the replay
+banner, synthetic-only fixture list, cursor commands and seek, withdrawal to
+unknown with preserved last-known history, the gap marking a displayed value
+stale (a labelled synthetic construction outside the repository, since the
+committed fixture interleaves a withdrawal), two independent sessions, and
+disconnect/reconnect by stopping and restarting the viewer — after which no
+stale session value is displayed. Findings V5–V7 (the Python notebook) are
+deliberately untouched and remain open as S05–S06.
+
 ## D1 · Private material location
 
 The README's proposed layout (`.private/originals`, `.private/research`) was
