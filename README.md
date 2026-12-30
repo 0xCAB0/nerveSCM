@@ -15,11 +15,13 @@ It defaults to local keypresses; its optional XP host counters stay outside
 the application and replay pipeline.
 
 **Status:** Sprints 1 and 2 reviewed; Sprint 3A, 3A.1, the calibration
-notebook (D30) and the independent review's tasks S01–S04 (D31: evidence
-admission, recorded pairing, measurement and storage boundaries) are
-implemented and awaiting owner review. No timestamped serial byte recording
-from this machine has validated the protocol candidates. Sprint 3B remains
-blocked. See the [implementation roadmap](ROADMAP.md) for the review
+notebook (D30), the independent review's tasks S01–S04 (D31: evidence
+admission, recorded pairing, measurement and storage boundaries) and the
+follow-up review's residual findings V8–V11 (D32: global loss scope, a
+qualification path, non-message pairing rules, containment before reads)
+are implemented and awaiting owner review. No timestamped serial byte
+recording from this machine has validated the protocol candidates. Sprint 3B
+remains blocked. See the [implementation roadmap](ROADMAP.md) for the review
 checklist, supporting evidence and remaining prerequisites.
 
 > Historical note: this README originally described an empty Sprint 1
@@ -82,7 +84,7 @@ cd app && mix deps.get        # respects app/mix.lock; never update silently
 mix format --check-formatted
 mix compile --warnings-as-errors
 mix test                 # full deterministic offline suite
-mix regression           # alias: all three of the above, one command (224 tests)
+mix regression           # alias: all three of the above, one command (247 tests)
 mix phx.server           # local viewer on http://127.0.0.1:4100/observer
 python3 -B ../tools/test_calibration.py -b   # standalone notebook suite (14 tests)
 node ../tools/s01_browser_check.mjs "$PWD"   # real-browser viewer check (44 checks;
@@ -183,10 +185,19 @@ No serial byte recording exists in this project yet. When one is authorized:
    empty, unrelated, altered, duplicated, reordered, unaccounted or
    gap-spanning exports, rechecks the raw source at the end, and accepts
    only paths inside the approved capture root (no symlink redirection;
-   raw sources are size-bounded). Recorded request/reply pairing is
-   resolved at capture level (`ScmRecord.Replay.Pairing`): a `request_ref`
-   label alone never establishes correlation. Measured settings pass one
-   shared provenance policy (`ScmRecord.Capture.Provenance`). The manifest
+   raw sources are size-bounded). Since D32 a gap marker may not claim a
+   direction — the v1 loss schema has no channel contract, so an unproven
+   loss scope is global — and uncertain bytes are counted as the union of
+   their ranges. Import returns the full **diagnostic** stream;
+   `ScmRecord.Capture.Qualification.qualify/1` is the separate path that
+   turns excluded (uncertain) records into gap markers before any recorded
+   replay, so they never become current or serve as pairing evidence.
+   Recorded request/reply pairing is resolved at capture level
+   (`ScmRecord.Replay.Pairing`): a `request_ref` label alone never
+   establishes correlation, gaps and empty payloads are never endpoints,
+   and a resolved pair is a structural candidate, not a validated field.
+   Measured settings pass one shared provenance policy
+   (`ScmRecord.Capture.Provenance`). The manifest
    also carries **three strictly separated line-setting tiers** —
    `configured` (registry/INI),
    `software_reported` (host-reported active, e.g. WMI; optional) and
@@ -201,12 +212,18 @@ No serial byte recording exists in this project yet. When one is authorized:
    configured ones (D29); since D31 an unusable measurement leaves the tier
    empty and is reported as `measured_downgrade` rather than rejecting the
    legacy document.
-3. `ScmRecord.Capture.import/1` is the read-only import path: it verifies
+3. `ScmRecord.Capture.import/1` is the read-only import path: the approved
+   root is resolved and containment enforced **before any file is read**
+   (D32); every file must be regular and size-bounded; the export is read
+   once and the same bytes are parsed (`ScmRecord.Replay.parse_stream/1`)
+   and hashed, so the digest binds exactly what was parsed. It verifies
    the raw source hash/size without modifying it, then loads the derived
    replay stream under the strict import contract (`ScmRecord.Replay`):
    schema version 1, file ≤ 4 MiB, ≤ 10 000 records, ≤ 512-byte payloads,
    unique record ids, no payload on gap markers, recorded streams require
    a capture session identity and measured/inferred direction/time bases.
+   `Capture.list/1` reports candidates inside the approved root only —
+   never certified captures; admission happens exclusively at import.
 4. Derived exports must declare their transformation and source. Use
    hashes and pseudonymous ids; never copy private machining designs,
    owner names or raw configurations into Git. Review staged files.

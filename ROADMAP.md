@@ -1,8 +1,9 @@
 # SCM Record 132 TV implementation roadmap
 
 **30 December 2026 · Tasks S01–S04 of the independent review of
-`4f22053` (30 Dec, kept with the owner's material, not in Git) are executed
-offline. Owner acceptance (G02) is still open. Sprint 3B is
+`4f22053` and the residual findings V8–V11 of the follow-up review of
+`1d5a01c` (both kept with the owner's material, not in Git) are executed
+offline (D31, D32). Owner acceptance (G02) is still open. Sprint 3B is
 blocked:** there is no authorized timestamped recording of the serial bytes,
 so the wire protocol and machine state remain unverified.
 
@@ -26,6 +27,7 @@ separate from test results. See the [decision log](docs/decisions.md) and
 | Sprint 3A.1 · D29 | Implemented; owner review pending | Ranked channel hypotheses, anchored the private import directory and required independent measurement evidence. `086d532` · 179 tests. |
 | Calibration notebook · D30 | Implemented; owner review pending | Separate keyboard journal and bounded XP counter sampling. One short operator-marked run reviewed offline. `4f22053` · 14 standalone tests. |
 | Review tasks S01–S04 · D31 | Implemented; owner review pending | Evidence admission, recorded pairing, one measurement policy and a failing-closed storage boundary. `d58b352`, `8be3abb`, `ff140cb` · 224 tests, 44 browser checks. |
+| Residual findings V8–V11 · D32 | Implemented; owner review pending | Global loss scope, an admission-to-qualification path, non-message pairing rules and containment-before-read with single-read digest binding. `1c05247` · 247 tests, 44 browser checks. |
 
 The manufacturer-tool link is the leading **channel hypothesis**; its wire
 format is undocumented. UNI-TELWAY framing and UNI-TE services remain
@@ -40,6 +42,7 @@ overlapping activity ranges, so traffic volume cannot identify calibration.
 | S02 · Validate the raw bytes behind replay (V1) | Done · `d58b352` | Versioned evidence map binds raw and derived digests, transform version, spans, channels, times and losses; every raw byte accounted once; raw rechecked at the end. 17 regressions failed first. |
 | S03 · Verify recorded request/reply pairs (V2) | Done · `8be3abb` | Capture-level resolver: earlier, unreused, compatible request in the same uninterrupted session with evidenced directions and eligible link evidence. 12 regressions failed first. |
 | S04 · Measurement and storage boundaries (V3–V4) | Done · `ff140cb` | One shared measured-provenance policy; legacy documents downgrade instead of gaining measured status. Root discovery fails clearly; absolute approved root; no path or symlink escape; bounded raw reads. 13 regressions failed first. |
+| V8–V11 · Residual findings of the follow-up review of `1d5a01c` (D32) | Done · `1c05247` | Unproven loss scope is global (admission rejects directional gaps; recorded gaps close every parser); `Capture.Qualification` gates replay and excludes uncertain records; gaps and empty payloads never pair; containment precedes every read, listing reports candidates only, and the export digest binds the single parsed read. 21 regressions failed first. |
 | S05 · Verifiable journal completion (V5) | Open | Committed-sample accounting and an offline journal verifier for the Python notebook. |
 | S06 · Qualify host counters and uncertainty (V6–V7) | Open | `Active` and instance qualification, missing-error policy, query bounds and indeterminate intervals. |
 | S07–S09 · Account for, compare and validate a recording | Blocked | Requires an admitted recording (G05). |
@@ -55,12 +58,12 @@ edges are prerequisites, not authorizations — no step grants live CNC access.
 flowchart TD
     subgraph done["Done · committed on main"]
         S01["S01 reproduce + browser<br/>44 checks · de7c4a8"]
-        S02["S02 evidence admission<br/>d58b352"]
-        S03["S03 recorded pairing<br/>8be3abb"]
-        S04["S04 boundaries<br/>ff140cb"]
+        S02["S02 evidence admission<br/>d58b352 · V8/V9 at 1c05247"]
+        S03["S03 recorded pairing<br/>8be3abb · V10 at 1c05247"]
+        S04["S04 boundaries<br/>ff140cb · V11 at 1c05247"]
     end
 
-    S01 --> G02["G02 owner disposition<br/>3A / 3A.1 / D30 / D31 · one SHA"]
+    S01 --> G02["G02 owner disposition<br/>3A / 3A.1 / D30 / D31 / D32 · one SHA"]
     S02 --> G02
     S03 --> G02
     S04 --> G02
@@ -137,10 +140,10 @@ These checks use synthetic data and need no XP account, serial access or
 owner files:
 
 ```sh
-git diff --stat 4f22053..HEAD
+git diff --stat 1d5a01c..HEAD
 nix develop
 cd app
-mix regression                              # 224 tests
+mix regression                              # 247 tests
 python3 -B ../tools/test_calibration.py -b   # 14 tests
 node ../tools/s01_browser_check.mjs "$PWD"   # 44 checks; needs host chromium + node
 ```
@@ -148,20 +151,31 @@ node ../tools/s01_browser_check.mjs "$PWD"   # 44 checks; needs host chromium + 
 - [ ] Review [evidence admission](app/lib/scm_record/capture/evidence.ex) and
   its [regressions](app/test/scm_record/capture_evidence_test.exs): empty,
   unrelated, altered, duplicated, reordered, unaccounted and gap-spanning
-  exports must all fail, and host journals must stay a different class.
+  exports must all fail; host journals must stay a different class; a gap
+  may not claim a direction without a verified channel contract (V8), and
+  overlapping uncertain ranges count once (V9).
+- [ ] Review the [qualification path](app/lib/scm_record/capture/qualification.ex)
+  and its [regressions](app/test/scm_record/capture_qualification_test.exs):
+  excluded records never become current, never pair, and break continuity;
+  the diagnostic view stays intact (V9).
 - [ ] Review the [pairing resolver](app/lib/scm_record/replay/pairing.ex) and
   its [regressions](app/test/scm_record/pairing_test.exs): a label is never
-  correlation, and an unvalidated reply must not revive a value.
+  correlation, an unvalidated reply must not revive a value, and gaps or
+  empty payloads are never endpoints (V10). Resolution is structural, not
+  field qualification.
 - [ ] Review the [shared policy](app/lib/scm_record/capture/provenance.ex),
   the [boundary regressions](app/test/scm_record/boundary_test.exs) and the
-  [R1–R6 mapping](docs/verification.md#r1r6-regression-mapping).
+  [R1–R6 mapping](docs/verification.md#r1r6-regression-mapping): containment
+  precedes every read, listing reports candidates only, and the export
+  digest binds the single parsed read (V11).
 - [ ] Record findings and owner disposition (G02) against one SHA.
 
 Known limits of this update: raw verification is bounded, not streamed (the
 library keeps its no-open-handle guard); measurement independence is checked
 by identifier, so a reviewer must still confirm that two identifiers denote
 different instruments; the browser check drives headless Chromium, not a
-human operator; the notebook findings V5–V7 are untouched.
+human operator; qualification and pairing are structural, not semantic — no
+field is validated before S07–S09; the notebook findings V5–V7 are untouched.
 
 ## Open decisions (owner, technician, reviewer)
 

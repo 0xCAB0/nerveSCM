@@ -730,3 +730,68 @@ in the script, not in the product.
   human operator session; native aarch64 remains untested.
 * Owner disposition (G02) pending; Sprint 3B still blocked on an admitted
   recording. No protocol claim was made or selected; D4/D6–D7 open.
+
+## 2026-12-30 · Residual findings V8–V11 (D32)
+
+Baseline `1d5a01c` — HEAD was verified equal to the reviewed SHA before any
+change. Entirely offline: no XP or CNC contact, no device request, no
+installation, no network. Environment: Erlang/OTP 28 (ERTS 16.4.0.10),
+Elixir 1.19.7, Nix 2.35.6, Chromium 158.0.8127.36, Node v24.22.2,
+Python 3.14.11. The follow-up review document and the previous review are
+kept under `.private/reports/` (SHA-256 `65fab660…` and `434ff346…`); the
+root duplicate of the 29-Dec extraction order was removed only after
+byte-identity with its `.private/reports/` copy was proven (`59fa6a4d…`).
+
+### Failing regressions before each correction
+
+23 new synthetic tests; **21 failed on the unfixed baseline**. Two controls
+(unknown-direction gap admission; ambiguous-candidate rejection) passed by
+design. Full failing output: `.private/reports/v8-v11-20261230/failing-before.txt`.
+
+| Finding | New tests | Failed before the fix | After |
+|---|---|---|---|
+| V8 · gap direction / recorded loss scope | 5 (3 admission, 2 replay) | 4 — directional gaps admitted; a complete 21-byte frame bridged a loss attributed to the opposite direction; a recorded directional gap left the other direction's parser alive | 5 pass |
+| V9 · qualification + union accounting | 6 (5 qualification, 1 union) | 6 — no qualification path existed; excluded records decoded, paired and became current; overlapping uncertain ranges double-counted (28 instead of 26) | 6 pass |
+| V10 · non-message pairing | 4 | 3 — a gap served as the request endpoint with `:correlated`; a gap consumed the request so the real reply was rejected as "reused"; an empty request payload was accepted | 4 pass |
+| V11 · containment / single read | 8 | 8 — an outside manifest was read before the boundary check (its invalid-JSON error proved the read); a redirected manifest was followed to its missing target; directories reached the read step; listing read outside-root and symlinked candidates; no `parse_stream` API; export/raw file types unchecked | 8 pass |
+
+### Suites after the corrections
+
+* `mix regression` (format check + warning-free compile + full suite):
+  **247 tests, 0 failures**; 8 consecutive seeded runs (`--seed 1…8`) each
+  247/0. Output: `.private/reports/v8-v11-20261230/passing-after.txt`.
+* `python3 -B ../tools/test_calibration.py -b`: **14 tests, OK** (notebook
+  untouched; V5–V7 remain open as S05–S06).
+* `node ../tools/s01_browser_check.mjs "$PWD"` from `app/`: **44/44 checks
+  passed** — headless Chromium 158 on loopback, including the replay banner,
+  synthetic-only list, cursor/seek, withdrawal with preserved last-known,
+  gap staleness, two sessions and disconnect/reconnect. The script starts
+  and stops the viewer itself; no listener remained on 4100 afterwards.
+  Log: `.private/reports/v8-v11-20261230/browser-check.txt`.
+* `git diff --exit-code -- flake.lock app/mix.lock`: clean. R1–R6
+  regressions unchanged and passing; privacy and architecture guards green.
+
+### Behaviour changes deliberately made
+
+* Recorded gap markers may not claim a direction at admission; recorded
+  gaps close every parser in replay. Synthetic/derived R1 semantics are
+  unchanged.
+* `Capture.list/1` now requires the listed directory to lie inside the
+  approved root and skips redirected candidates; it reports candidates,
+  never certified captures. One existing boundary test was adjusted to
+  approve its temporary root accordingly.
+* Import rejects non-regular files and stat/read size disagreements with
+  explicit reasons; the export digest binds the single parsed read.
+
+### Limits and outstanding
+
+* The stat/read and parse/hash race windows are closed by construction
+  (one bounded read per file, final raw rehash); a deterministic
+  concurrent-mutation test against real source files was not attempted.
+* Qualification is structural, not semantic: no field is validated, and the
+  pairing resolver stays candidate-only for actual observations (S07–S09).
+* V5–V7 (notebook) untouched; native aarch64 untested; the browser check is
+  automated, not a human operator session.
+* G02 owner disposition pending against the new SHA; Sprint 3B still
+  blocked on an admitted recording. D4/D6–D7 open; no protocol claim was
+  made or selected.

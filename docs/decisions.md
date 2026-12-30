@@ -648,6 +648,86 @@ disconnect/reconnect by stopping and restarting the viewer — after which no
 stale session value is displayed. Findings V5–V7 (the Python notebook) are
 deliberately untouched and remain open as S05–S06.
 
+## Residual-finding decisions (2026-12-30, D32) — V8–V11 of the follow-up review
+
+Executed offline on the reviewed baseline `1d5a01c` (the follow-up review of
+the five-commit D31 delta; the review documents are kept with the owner's
+material under `.private/reports/`, not in Git). Each correction was
+preceded by failing synthetic regressions: 23 new tests, 21 failures before
+the fixes (two controls passed by design). The application architecture,
+dependency set, both lockfiles and every protocol hypothesis (D4, D6–D8)
+are unchanged. G02 stays open pending owner disposition of the new SHA.
+
+### D32a · V8 — unproven loss scope is global
+
+The v1 evidence map binds losses to offsets and lengths, not to channels.
+A gap record therefore may not claim a known direction: admission rejects
+any directional gap with `{:gap_direction_not_evidenced, id, direction}`
+(`Evidence.place_gap`). As defence in depth, `Replay.decode_events` closes
+**every** active parser at a recorded-origin gap regardless of its claimed
+direction; synthetic/derived demonstrations keep the direction-specific R1
+semantics. A narrower loss scope requires an explicitly defined, verified
+channel contract in a future evidence-map version — never an annotation.
+Regressions: a candidate frame split across two same-direction records with
+the loss attributed to the opposite direction (and to its own direction) is
+rejected at admission; a recorded directional gap never bridges a frame nor
+leaves another direction's parser alive.
+
+### D32b · V9 — admission is structural; qualification gates replay
+
+`Capture.import/1` keeps returning the full diagnostic stream plus
+`evidence.excluded_record_ids`; the new pure
+`ScmRecord.Capture.Qualification.qualify/1` is the separate
+admission-to-qualification interface. It replaces every excluded record in
+place with an unknown-direction gap marker (id, time and provenance
+preserved; context marked `"excluded" => true`), so an excluded record can
+never become current, never serves as qualified pairing evidence, and
+continuity across it is unknown. The diagnostic view is preserved
+untouched. Uncertain-byte accounting now counts the **union** of the
+uncertain ranges (overlaps counted once) and can never exceed the observed
+raw bytes. Regressions: an excluded reply, an uncertain request followed by
+a clean reply, an uncertain contributor to a multi-record frame, both
+endpoints excluded, and the unchanged no-exclusion case.
+
+### D32c · V10 — non-message records never pair
+
+A gap marker can be neither endpoint of a recorded pair: a reference
+written on a gap is rejected explicitly (`{:reference_on_gap, id}`) and
+never consumes the referenced request; a gap referenced as a request fails
+`{:gap_request_endpoint, ref}`; an empty request payload fails
+`{:empty_request_payload, ref}`. Ambiguous candidates (a "request" that is
+itself a reply) stay rejected. The resolver's outcome is documented as
+**structural/candidate-only** for actual observations: a resolved pair is
+not a decoded request proven to match its response until the export format,
+channel assignment, time basis, request identity and transaction rule are
+independently supported (S07–S09). Illustrative synthetic/manual examples
+are untouched.
+
+### D32d · V11 — containment before every read; one bounded read per file
+
+`Capture.import/1` resolves the approved root and enforces the manifest's
+containment **before reading it**; raw and export paths are checked before
+their reads. `list/1` enforces the same root/symlink boundary before
+reading candidates and reports **candidates, never certified captures**
+(manifest shape only; byte admission stays exclusive to `import/1`). Every
+file must be a regular file; the stat size is rechecked against the bytes
+actually read. The export is read once: the new pure `Replay.parse_stream/1`
+parses the same binary that is hashed, so the derived digest binds exactly
+the parsed bytes — the previous parse-then-rehash window is gone by
+construction. Captures are immutable private evidence; a raw source changed
+during import is caught by the final rehash. No write-path, open-handle or
+device guard was broadened.
+
+### Qualification limit — consistency is not semantic proof
+
+Matching annotations prove internal consistency, not independent channel
+identity or clock accuracy; compatible role/service/family declarations in
+two records are not a decoded transaction. D4 (both BCC candidates), D6
+(explicit word order), D7 (opaque status section) and D8 (session-scoped
+invalidation) stay open and unchanged. No production field is validated;
+Sprint 3B remains blocked on an admitted recording (G04/F05/G05), and G02
+requires the owner's disposition of this work against one SHA.
+
 ## D1 · Private material location
 
 The README's proposed layout (`.private/originals`, `.private/research`) was
