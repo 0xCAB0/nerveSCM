@@ -527,6 +527,101 @@ defmodule ScmRecord.ReplayTest do
     end
   end
 
+  describe "V8 recorded loss scope (temporary files)" do
+    # Follow-up review of 1d5a01c: a recorded gap's directional claim is
+    # unproven (the loss schema has no channel contract), so it must break
+    # every active parser, never only the named one. Synthetic fixtures keep
+    # the R1 direction-specific semantics above.
+    setup do
+      dir = Path.join(System.tmp_dir!(), "scm-v8-test-#{System.unique_integer()}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      %{dir: dir}
+    end
+
+    @v8_part1 "10 02 02 0E 20 00 FE 54 00 00"
+    @v8_part2 "36 00 B5 00 00 00 01 00 10 03 7C"
+
+    defp recorded_link(id, hex, direction, time_us) do
+      %{
+        "source_id" => id,
+        "origin" => "recorded",
+        "layer" => "link",
+        "direction" => direction,
+        "direction_basis" => "measured",
+        "time_us" => time_us,
+        "time_basis" => "measured",
+        "hex" => hex,
+        "source" => "synthetic test construction for the V8 regression"
+      }
+    end
+
+    defp recorded_gap(id, direction, time_us) do
+      %{
+        "source_id" => id,
+        "origin" => "recorded",
+        "layer" => "link",
+        "direction" => direction,
+        "direction_basis" => "measured",
+        "time_us" => time_us,
+        "time_basis" => "measured",
+        "gap" => true,
+        "context" => %{"loss_ref" => "loss-1"},
+        "source" => "synthetic test construction: recorder loss marker"
+      }
+    end
+
+    defp decode_recorded(dir, records) do
+      path = Path.join(dir, "v8-#{System.unique_integer([:positive])}.json")
+
+      File.write!(
+        path,
+        TmpJson.encode(%{
+          "schema_version" => 1,
+          "session" => "v8-session",
+          "records" => records
+        })
+      )
+
+      {:ok, stream} = Replay.load_stream(path)
+      Replay.decode_events(stream)
+    end
+
+    test "a recorded gap closes every parser even when it claims a direction", %{dir: dir} do
+      # The loss is falsely attributed to cnc_to_pc; the split frame is
+      # pc_to_cnc. No eligible frame may cross the uncertain boundary.
+      events =
+        decode_recorded(dir, [
+          recorded_link("part-1", @v8_part1, "pc_to_cnc", 1000),
+          recorded_gap("gap-1", "cnc_to_pc", 1500),
+          recorded_link("part-2", @v8_part2, "pc_to_cnc", 2000)
+        ])
+
+      link_events = for {:link, _r, e} <- events, do: e
+      refute Enum.any?(link_events, &(&1.kind == :frame))
+
+      incomplete = Enum.find(link_events, &(&1.kind == :incomplete))
+      assert incomplete != nil
+      assert incomplete.direction == :pc_to_cnc
+      assert :capture_gap_boundary in incomplete.detail
+      assert {:gap_record_id, "gap-1"} in incomplete.detail
+    end
+
+    test "a recorded directional gap finalizes every active direction", %{dir: dir} do
+      events =
+        decode_recorded(dir, [
+          recorded_link("pc-part", @v8_part1, "pc_to_cnc", 1000),
+          recorded_link("cnc-part", @v8_part1, "cnc_to_pc", 1100),
+          recorded_gap("gap-pc", "pc_to_cnc", 1500)
+        ])
+
+      incompletes = for {:link, _r, e} <- events, e.kind == :incomplete, do: e
+      assert length(incompletes) == 2
+      assert Enum.map(incompletes, & &1.direction) |> Enum.sort() == [:cnc_to_pc, :pc_to_cnc]
+      assert Enum.all?(incompletes, &(:capture_gap_boundary in &1.detail))
+    end
+  end
+
   describe "R4 strict import contract (temporary files)" do
     setup do
       dir = Path.join(System.tmp_dir!(), "scm-record-test-#{System.unique_integer()}")

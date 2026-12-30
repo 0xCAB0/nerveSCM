@@ -11,6 +11,7 @@ defmodule ScmRecord.BoundaryTest do
   alias ScmRecord.Capture
   alias ScmRecord.Capture.FieldDiagnostics
   alias ScmRecord.Capture.Manifest
+  alias ScmRecord.Replay
 
   setup do
     dir = Path.join(System.tmp_dir!(), "scm-boundary-test-#{System.unique_integer()}")
@@ -429,10 +430,11 @@ defmodule ScmRecord.BoundaryTest do
   end
 
   test "host journals are never listed as importable recordings", %{dir: dir} do
-    write_capture(Path.join(dir, "captures"))
+    captures = Path.join(dir, "captures")
+    write_capture(captures)
 
     File.write!(
-      Path.join([dir, "captures", "host.manifest.json"]),
+      Path.join(captures, "host.manifest.json"),
       :json.encode(%{
         "schema" => "host-diagnostics.journal.v1",
         "classification" => "field_metadata_only_not_serial_payload",
@@ -440,7 +442,116 @@ defmodule ScmRecord.BoundaryTest do
       })
     )
 
-    assert [%{capture_id: "boundary-001"}] = Capture.list(Path.join(dir, "captures"))
+    # Since V11 the listed directory must itself lie inside the approved
+    # root; listing reports candidates, never certified captures.
+    with_env(:capture_dir, captures, fn ->
+      assert [%{capture_id: "boundary-001"}] = Capture.list(captures)
+    end)
+  end
+
+  # --- V11 (follow-up review of 1d5a01c): containment before every read -----
+  #
+  # The approved storage boundary is resolved and enforced before any
+  # manifest or list candidate is read; each file is read once, and the
+  # export digest binds the exact bytes that were parsed.
+
+  describe "V11 containment precedes reads; one bounded read per file" do
+    test "an outside manifest is refused before it is read", %{dir: dir} do
+      import_with_root(dir, fn _approved ->
+        outside = Path.join(dir, "outside")
+        File.mkdir_p!(outside)
+        path = Path.join(outside, "bad.manifest.json")
+        # Invalid JSON: if the boundary fired only after reading, the error
+        # would be about the JSON, proving the outside file was read.
+        File.write!(path, "{not json")
+
+        assert {:error, {:path_outside_approved_root, ^path}} = Capture.import(path)
+      end)
+    end
+
+    test "a redirected manifest is refused before its target is read", %{dir: dir} do
+      import_with_root(dir, fn approved ->
+        File.mkdir_p!(Path.join(approved, "redir"))
+        link = Path.join([approved, "redir", "capture.manifest.json"])
+        # Dangling target outside the root: a read-first import would report
+        # the missing target, proving it followed the redirection.
+        File.ln_s!(Path.join([dir, "outside", "missing.manifest.json"]), link)
+
+        assert {:error, {:path_redirects_outside_approved_root, ^link}} = Capture.import(link)
+      end)
+    end
+
+    test "a manifest must be a regular file", %{dir: dir} do
+      import_with_root(dir, fn approved ->
+        path = Path.join(approved, "dir.manifest.json")
+        File.mkdir_p!(path)
+
+        assert {:error, {:not_a_regular_file, ^path, :directory}} = Capture.import(path)
+      end)
+    end
+
+    test "listing enforces the approved root before reading candidates", %{dir: dir} do
+      import_with_root(dir, fn approved ->
+        write_capture(approved)
+
+        outside = Path.join(dir, "outside")
+        File.mkdir_p!(outside)
+        write_capture(outside)
+
+        assert {:error, {:path_outside_approved_root, _}} = Capture.list(outside)
+        assert [%{capture_id: "boundary-001"}] = Capture.list(approved)
+      end)
+    end
+
+    test "listing skips redirected candidates", %{dir: dir} do
+      import_with_root(dir, fn approved ->
+        manifest = write_capture(approved)
+        File.ln_s!(Path.basename(manifest), Path.join(approved, "copy.manifest.json"))
+
+        assert [%{capture_id: "boundary-001", path: ^manifest}] = Capture.list(approved)
+      end)
+    end
+
+    test "the export is parsed and hashed from the same bounded read", %{dir: dir} do
+      import_with_root(dir, fn approved ->
+        manifest = write_capture(approved)
+        body = File.read!(Path.join(approved, "stream.json"))
+
+        # The pure parser accepts exactly the bytes the import hashes; there
+        # is no second read of the export between parsing and digesting.
+        assert {:ok, stream} = Replay.parse_stream(body)
+        assert {:ok, imported} = Capture.import(manifest)
+        assert imported.stream == stream
+
+        doc = File.read!(manifest) |> :json.decode()
+
+        assert doc["evidence"]["derived_sha256"] ==
+                 Base.encode16(:crypto.hash(:sha256, body), case: :lower)
+      end)
+    end
+
+    test "the export must be a regular file", %{dir: dir} do
+      import_with_root(dir, fn approved ->
+        manifest = write_capture(approved)
+        stream_path = Path.join(approved, "stream.json")
+        File.rm!(stream_path)
+        File.mkdir_p!(stream_path)
+
+        assert {:error, {:not_a_regular_file, ^stream_path, :directory}} =
+                 Capture.import(manifest)
+      end)
+    end
+
+    test "the raw source must be a regular file", %{dir: dir} do
+      import_with_root(dir, fn approved ->
+        manifest = write_capture(approved)
+        raw_path = Path.join(approved, "raw.bin")
+        File.rm!(raw_path)
+        File.mkdir_p!(raw_path)
+
+        assert {:error, {:not_a_regular_file, ^raw_path, :directory}} = Capture.import(manifest)
+      end)
+    end
   end
 
   defp repository_root(dir \\ File.cwd!()) do

@@ -10,6 +10,11 @@ defmodule ScmRecord.Replay.Pairing do
 
     * the referenced record exists, is not itself a reply, and has the
       request role (`"role" => "request"` is required for recorded data);
+    * neither endpoint is a gap marker and the request carries bytes (V10):
+      a gap is not a message, so it can be neither the request nor the reply
+      of a pair. A `request_ref` written on a gap is rejected explicitly
+      (`{:reference_on_gap, id}`) and never consumes the referenced request;
+      an empty request payload is rejected (`{:empty_request_payload, ref}`);
     * it precedes the reply in capture order and has not answered another
       reply (no reused request);
     * both records have the same origin and known, opposite directions; for
@@ -30,6 +35,16 @@ defmodule ScmRecord.Replay.Pairing do
   is correlated, merely annotated, or uncorrelated. An illustrative fixture
   (`example` on a derived or synthetic record) is a separate kind of
   evidence and never passes through this resolver.
+
+  **Structural, not semantic** (follow-up review of 1d5a01c): a resolved
+  pair is a *candidate* pairing — two compatible declarations in one
+  uninterrupted session — not a decoded request proven to match its
+  response. For actual observations the outcome stays structural until the
+  format-specific export, channel assignment, time basis, request identity
+  and transaction rule are independently supported (S07–S09). Field
+  qualification is a separate decision; records excluded at admission
+  (`ScmRecord.Capture.Qualification`) never reach this resolver as
+  qualified evidence.
   """
 
   alias ScmRecord.Protocol.Link
@@ -60,7 +75,18 @@ defmodule ScmRecord.Replay.Pairing do
       Enum.reduce(indexed, {%{}, MapSet.new()}, fn {record, index}, {acc, used} ->
         case reference(record) do
           nil ->
-            {acc, used}
+            # V10: a gap is not a message. A reply reference written on one
+            # is rejected explicitly and never consumes the referenced
+            # request in the resolution pass.
+            case record do
+              %Record{gap: true, context: %{"request_ref" => ref}}
+              when is_binary(ref) and ref != "" ->
+                {Map.put(acc, record.source_id, {:error, {:reference_on_gap, record.source_id}}),
+                 used}
+
+              _ ->
+                {acc, used}
+            end
 
           ref ->
             case evaluate(record, index, ref, records, by_id, used) do
@@ -79,6 +105,10 @@ defmodule ScmRecord.Replay.Pairing do
 
   # A reference is an application reply's `request_ref`. An `example` label on
   # non-recorded data is a documented manual pair and bypasses the resolver.
+  # A gap marker is never a reply (V10); references on gaps are handled in
+  # `resolution/1` as explicit rejections.
+  defp reference(%Record{gap: true}), do: nil
+
   defp reference(%Record{layer: :application, context: context} = record) do
     example? = match?(%{"example" => example} when is_binary(example), context)
 
@@ -122,7 +152,14 @@ defmodule ScmRecord.Replay.Pairing do
     if MapSet.member?(used, ref), do: {:error, {:reused_request, ref}}, else: :ok
   end
 
-  # The referenced record must be a request, not another reply.
+  # The referenced record must be a request, not another reply, not a gap
+  # marker, and it must carry bytes (V10).
+  defp check_request_shape(%Record{gap: true}, ref),
+    do: {:error, {:gap_request_endpoint, ref}}
+
+  defp check_request_shape(%Record{payload: <<>>}, ref),
+    do: {:error, {:empty_request_payload, ref}}
+
   defp check_request_shape(%Record{} = request, ref) do
     role = request.context["role"]
 

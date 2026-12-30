@@ -380,10 +380,24 @@ defmodule ScmRecord.Capture do
   end. Nothing is ever written, moved or repaired; the raw recording is
   only read.
 
-  Storage boundary (S04): the manifest, raw source and export must all lie
-  inside the approved capture root (`capture_dir/0`) and no path component
-  below it may be a symbolic link. The raw source is read in one piece and
-  is therefore bounded by `max_raw_bytes/0` before anything is read.
+  Storage boundary (S04, tightened by V11): the approved capture root
+  (`capture_dir/0`) is resolved and the manifest's containment is enforced
+  **before the manifest is read at all**; the raw source and export paths
+  are likewise checked before their reads. No path component below the root
+  may be a symbolic link — redirection is refused, not followed. Every file
+  must be a regular file, is stat-bounded before reading, and the bytes
+  actually read must match the stat size. The export is read **once**: the
+  same binary is parsed (`Replay.parse_stream/1`) and hashed, so the derived
+  digest binds exactly the bytes that were parsed.
+
+  Captures are immutable private evidence: nothing here writes, moves or
+  repairs them. A source that changes during import is detected — the raw
+  recording is rehashed at the end, and any stat/read size disagreement is
+  rejected rather than trusted.
+
+  `list/1` reports **candidates**, never certified captures: it enforces
+  the same root/symlink boundary before reading, and validates manifest
+  shape only — admission of the bytes happens exclusively in `import/1`.
 
   There is no transport here: importing a recording never opens a device,
   port or socket, and nothing is transmitted anywhere.
@@ -395,17 +409,25 @@ defmodule ScmRecord.Capture do
   @doc """
   Imports the capture described by the manifest at `manifest_path`.
 
-  Returns `{:ok, %{manifest: manifest, stream: stream, raw_sha256: hash}}`
-  or `{:error, reason}` with an actionable reason. Relative paths inside
-  the manifest resolve against the manifest's directory.
+  Returns `{:ok, %{manifest: manifest, stream: stream, raw_sha256: hash,
+  evidence: accounting}}` or `{:error, reason}` with an actionable reason.
+  Relative paths inside the manifest resolve against the manifest's
+  directory.
+
+  The returned stream is the **diagnostic view**: it preserves every
+  admitted record, including those intersecting uncertain bytes
+  (`evidence.excluded_record_ids`). Recorded replay must consume the
+  qualified stream from `ScmRecord.Capture.Qualification.qualify/1`, never
+  this one directly.
   """
   def import(manifest_path) when is_binary(manifest_path) do
-    with {:ok, body} <- read_bounded(manifest_path),
+    # V11: the storage boundary is resolved and enforced before any read.
+    with {:ok, root} <- capture_dir(),
+         :ok <- check_inside(root, manifest_path),
+         {:ok, body} <- read_bounded(manifest_path),
          {:ok, doc} <- decode_json(body),
          {:ok, manifest} <- Manifest.validate(doc),
          :ok <- require_evidence(manifest),
-         {:ok, root} <- capture_dir(),
-         :ok <- check_inside(root, manifest_path),
          base_dir = Path.dirname(manifest_path),
          raw_path = Path.expand(manifest.raw_source.path, base_dir),
          :ok <- check_inside(root, raw_path),
@@ -413,10 +435,13 @@ defmodule ScmRecord.Capture do
          {:ok, hash} <- raw_digest(raw, manifest.raw_source, raw_path),
          stream_path = Path.expand(manifest.derived_stream.path, base_dir),
          :ok <- check_inside(root, stream_path),
-         {:ok, stream} <- Replay.load_stream(stream_path),
+         # One bounded read: the same bytes are parsed and hashed, so the
+         # derived digest binds exactly the export the stream came from.
+         {:ok, export} <- read_bounded(stream_path),
+         {:ok, stream} <- Replay.parse_stream(export),
          :ok <- check_recorded(stream),
          :ok <- check_session(stream, manifest.capture_id),
-         {:ok, derived_hash} <- digest_file(stream_path),
+         derived_hash = Base.encode16(:crypto.hash(:sha256, export), case: :lower),
          {:ok, accounting} <-
            ScmRecord.Capture.Evidence.admit(raw, stream, manifest, derived_hash),
          {:ok, ^hash} <- verify_raw(raw_path, manifest.raw_source) do
@@ -428,10 +453,16 @@ defmodule ScmRecord.Capture do
   defp require_evidence(_manifest), do: {:error, :evidence_map_required}
 
   @doc """
-  Lists importable captures as `[%{capture_id: id, path: path}]`, sorted by
-  id. With no argument the directory is the approved capture root; an
-  unresolved or relative root is reported as `{:error, reason}` instead of
-  a guess. Invalid manifests and host journals are skipped.
+  Lists capture **candidates** as `[%{capture_id: id, path: path}]`, sorted
+  by id. With no argument the directory is the approved capture root; an
+  explicit directory must lie inside that root. An unresolved or relative
+  root, or a directory outside it, is reported as `{:error, reason}`
+  instead of a guess (V11).
+
+  A listed candidate is not an admitted capture: listing enforces the
+  root/symlink boundary before reading and validates manifest **shape**
+  only. Byte-level admission happens exclusively in `import/1`. Invalid
+  manifests, redirected candidates and host journals are skipped.
   """
   def list(dir \\ nil)
 
@@ -442,19 +473,24 @@ defmodule ScmRecord.Capture do
   end
 
   def list(dir) when is_binary(dir) do
-    dir
-    |> Path.join("*.manifest.json")
-    |> Path.wildcard()
-    |> Enum.flat_map(fn path ->
-      with {:ok, body} <- read_bounded(path),
-           {:ok, doc} <- decode_json(body),
-           {:ok, manifest} <- Manifest.validate(doc) do
-        [%{capture_id: manifest.capture_id, path: path}]
-      else
-        _ -> []
-      end
-    end)
-    |> Enum.sort_by(& &1.capture_id)
+    with {:ok, root} <- capture_dir(),
+         expanded = Path.expand(dir),
+         :ok <- check_inside(root, expanded) do
+      expanded
+      |> Path.join("*.manifest.json")
+      |> Path.wildcard()
+      |> Enum.flat_map(fn path ->
+        with :ok <- check_inside(root, path),
+             {:ok, body} <- read_bounded(path),
+             {:ok, doc} <- decode_json(body),
+             {:ok, manifest} <- Manifest.validate(doc) do
+          [%{capture_id: manifest.capture_id, path: path}]
+        else
+          _ -> []
+        end
+      end)
+      |> Enum.sort_by(& &1.capture_id)
+    end
   end
 
   @doc """
@@ -573,22 +609,42 @@ defmodule ScmRecord.Capture do
     |> List.insert_at(0, root)
   end
 
+  # One bounded read of a regular file: the type and size are verified
+  # before reading, and the bytes actually read must match the stat size,
+  # so a file replaced between stat and read is rejected, not trusted (V11).
   defp read_bounded(path) do
     max = Replay.max_stream_bytes()
 
     case File.stat(path) do
-      {:ok, %{size: size}} when size > max ->
+      {:ok, %{type: :regular, size: size}} when size > max ->
         {:error, {:oversized_file, path, size, max}}
 
-      {:ok, _} ->
-        case File.read(path) do
-          {:ok, body} -> {:ok, body}
-          {:error, reason} -> {:error, {:unreadable_file, path, reason}}
+      {:ok, %{type: :regular, size: size}} ->
+        with {:ok, body} <- read_file(path),
+             :ok <- check_unchanged(path, size, body) do
+          {:ok, body}
         end
+
+      {:ok, %{type: type}} ->
+        {:error, {:not_a_regular_file, path, type}}
 
       {:error, reason} ->
         {:error, {:unreadable_file, path, reason}}
     end
+  end
+
+  defp read_file(path) do
+    case File.read(path) do
+      {:ok, body} -> {:ok, body}
+      {:error, reason} -> {:error, {:unreadable_file, path, reason}}
+    end
+  end
+
+  defp check_unchanged(path, expected, body) do
+    if byte_size(body) == expected,
+      do: :ok,
+      else:
+        {:error, {:file_changed_during_read, path, expected: expected, actual: byte_size(body)}}
   end
 
   defp decode_json(body) do
@@ -606,13 +662,18 @@ defmodule ScmRecord.Capture do
   def max_raw_bytes, do: Application.get_env(:scm_record, :max_raw_bytes, @max_raw_bytes)
 
   defp read_raw(path, %{bytes: expected_bytes}) do
-    with {:ok, %{size: size}} <- stat(path),
+    with {:ok, %{type: type, size: size}} <- stat(path),
+         :ok <- check_regular(path, type),
          :ok <- check_raw_bound(size, path),
          :ok <- check_size(size, expected_bytes, path),
-         {:ok, body} <- read(path) do
+         {:ok, body} <- read(path),
+         :ok <- check_unchanged(path, size, body) do
       {:ok, body}
     end
   end
+
+  defp check_regular(_path, :regular), do: :ok
+  defp check_regular(path, type), do: {:error, {:not_a_regular_file, path, type}}
 
   # The raw source is hashed in one piece, so its size is bounded before
   # anything is read. Streaming would need an open file handle, which the
@@ -639,14 +700,6 @@ defmodule ScmRecord.Capture do
   defp verify_raw(path, spec) do
     with {:ok, body} <- read_raw(path, spec) do
       raw_digest(body, spec, path)
-    end
-  end
-
-  # Digest of the export file the stream was loaded from (already bounded by
-  # the replay stream limit when it loaded).
-  defp digest_file(path) do
-    with {:ok, body} <- read(path) do
-      {:ok, Base.encode16(:crypto.hash(:sha256, body), case: :lower)}
     end
   end
 

@@ -462,4 +462,153 @@ defmodule ScmRecord.CaptureEvidenceTest do
     assert {:error, {:evidence_class_not_admitted, "host-diagnostics.journal.v1"}} =
              Manifest.validate(empty)
   end
+
+  # --- V8 (follow-up review of 1d5a01c): unproven loss scope is global ------
+  #
+  # The v1 loss schema binds offsets and lengths, not channels. A gap marker
+  # therefore may not claim a direction: without an explicitly defined,
+  # verified channel contract the loss scope is unproven and must be global.
+  # Construction: one candidate frame split across two same-direction
+  # records separated by a loss attributed to a direction.
+
+  describe "V8 gap direction without a channel contract" do
+    defp split_build(dir, gap_direction) do
+      <<part1::binary-size(10), part2::binary>> = @frame_a
+      loss_offset = byte_size(@header) + byte_size(part1)
+      p2_offset = loss_offset + byte_size(@loss)
+      raw = @header <> part1 <> @loss <> part2 <> @trailer
+
+      gap =
+        %{
+          "source_id" => "raw-1",
+          "origin" => "recorded",
+          "layer" => "link",
+          "direction" => gap_direction,
+          "time_us" => 2000,
+          "time_basis" => "measured",
+          "gap" => true,
+          "context" => %{"loss_ref" => "loss-1"},
+          "source" => "synthetic test construction: recorder loss marker"
+        }
+
+      gap =
+        if gap_direction == "unknown",
+          do: gap,
+          else: Map.put(gap, "direction_basis", "measured")
+
+      records = [
+        %{
+          "source_id" => "raw-0",
+          "origin" => "recorded",
+          "layer" => "link",
+          "direction" => "pc_to_cnc",
+          "direction_basis" => "measured",
+          "time_us" => 1000,
+          "time_basis" => "measured",
+          "hex" => hex(part1),
+          "source" => "synthetic test construction: first half of a split frame"
+        },
+        gap,
+        %{
+          "source_id" => "raw-2",
+          "origin" => "recorded",
+          "layer" => "link",
+          "direction" => "pc_to_cnc",
+          "direction_basis" => "measured",
+          "time_us" => 3000,
+          "time_basis" => "measured",
+          "hex" => hex(part2),
+          "source" => "synthetic test construction: second half of a split frame"
+        }
+      ]
+
+      write_raw(dir, raw)
+      stream_path = write_stream(dir, records)
+
+      evidence_map = %{
+        "schema" => "nerveSCM.evidence-map.v1",
+        "kind" => "serial_bytes",
+        "transform" => %{"tool" => "synthetic-exporter", "version" => "1.0.0"},
+        "raw_sha256" => Base.encode16(:crypto.hash(:sha256, raw), case: :lower),
+        "derived_sha256" =>
+          Base.encode16(:crypto.hash(:sha256, File.read!(stream_path)), case: :lower),
+        "container" => %{
+          "header_bytes" => byte_size(@header),
+          "trailer_bytes" => byte_size(@trailer)
+        },
+        "spans" => [
+          span("raw-0", byte_size(@header), part1, "ch-pc", 1000),
+          span("raw-2", p2_offset, part2, "ch-pc", 3000)
+        ],
+        "losses" => [
+          %{"id" => "loss-1", "raw_offset" => loss_offset, "raw_bytes" => byte_size(@loss)}
+        ]
+      }
+
+      write_manifest(dir, evidence_map, %{})
+    end
+
+    test "a loss may not be attributed to the opposite direction of the split frame", %{dir: dir} do
+      split_build(dir, "cnc_to_pc")
+
+      assert {:error, {:gap_direction_not_evidenced, "raw-1", :cnc_to_pc}} = run_import(dir)
+    end
+
+    test "even the split frame's own direction is unproven without a channel contract", %{
+      dir: dir
+    } do
+      split_build(dir, "pc_to_cnc")
+
+      assert {:error, {:gap_direction_not_evidenced, "raw-1", :pc_to_cnc}} = run_import(dir)
+    end
+
+    test "an unscoped (unknown-direction) gap on the same construction is admitted", %{dir: dir} do
+      split_build(dir, "unknown")
+
+      assert {:ok, imported} = run_import(dir)
+      assert imported.evidence.gap_markers == 1
+      assert imported.evidence.excluded_record_ids == []
+    end
+  end
+
+  # --- V9 bonus (follow-up review): uncertain bytes are a union -------------
+
+  test "overlapping uncertain ranges are counted as their union, never double-counted", %{
+    dir: dir
+  } do
+    # header | A 21 | loss1 3 | B 21 | loss2 3 | trailer  (54 raw bytes).
+    # loss1 declares 26 uncertain bytes after it: [28, 54).
+    # loss2 declares 2 uncertain bytes after it:  [52, 54) — inside loss1's.
+    loss2_offset = @b_offset + byte_size(@frame_b)
+    raw = @header <> @frame_a <> @loss <> @frame_b <> @loss <> @trailer
+
+    gap2 =
+      Map.merge(gap_record(), %{
+        "source_id" => "raw-3",
+        "time_us" => 4000,
+        "context" => %{"loss_ref" => "loss-2"}
+      })
+
+    build(dir,
+      records: [record_a(), gap_record(), record_b(), gap2],
+      raw: raw,
+      evidence: %{
+        "losses" => [
+          Map.put(loss(), "uncertain_after_bytes", 26),
+          %{
+            "id" => "loss-2",
+            "raw_offset" => loss2_offset,
+            "raw_bytes" => byte_size(@loss),
+            "uncertain_after_bytes" => 2
+          }
+        ]
+      }
+    )
+
+    assert {:ok, imported} = run_import(dir)
+    # Union [28, 54) = 26 bytes; the naive sum would report 28.
+    assert imported.evidence.uncertain_bytes == 26
+    assert imported.evidence.excluded_record_ids == ["raw-2"]
+    assert imported.evidence.uncertain_bytes <= imported.evidence.raw_bytes
+  end
 end

@@ -69,26 +69,42 @@ defmodule ScmRecord.Replay do
   modified; the file is only read.
   """
   def load_stream(path) when is_binary(path) do
-    with {:ok, body} <- read_file(path),
-         {:ok, doc} <- decode_json(body),
-         {:ok, raw_records} <- fetch_records(doc),
-         {:ok, session_id} <- fetch_session(doc),
-         {:ok, label} <- fetch_label(doc),
-         {:ok, records} <- build_records(raw_records),
-         :ok <- check_unique_source_ids(records),
-         :ok <- check_recorded_session(records, session_id),
-         {:ok, time_base} <- validate_time_base(records) do
-      {:ok,
-       %__MODULE__{
-         records: records,
-         time_base: time_base,
-         label: label,
-         # Optional identity of the communication session this stream
-         # records (required for recorded data). Used to scope invalidation:
-         # an event whose affected object is unknown may only withdraw
-         # observations dependent on the same session.
-         session_id: session_id
-       }}
+    with {:ok, body} <- read_file(path), do: parse_stream(body)
+  end
+
+  @doc """
+  Parses and validates a replay stream from its exact bytes, enforcing the
+  same contract as `load_stream/1` (including the size bound).
+
+  The capture import reads the export **once** and passes the same binary
+  here and to the digest computation (V11), so the digest always binds the
+  bytes actually parsed — there is no second read that could observe a
+  different file.
+  """
+  def parse_stream(body) when is_binary(body) do
+    if byte_size(body) > @max_stream_bytes do
+      {:error, {:oversized_stream, byte_size(body), @max_stream_bytes}}
+    else
+      with {:ok, doc} <- decode_json(body),
+           {:ok, raw_records} <- fetch_records(doc),
+           {:ok, session_id} <- fetch_session(doc),
+           {:ok, label} <- fetch_label(doc),
+           {:ok, records} <- build_records(raw_records),
+           :ok <- check_unique_source_ids(records),
+           :ok <- check_recorded_session(records, session_id),
+           {:ok, time_base} <- validate_time_base(records) do
+        {:ok,
+         %__MODULE__{
+           records: records,
+           time_base: time_base,
+           label: label,
+           # Optional identity of the communication session this stream
+           # records (required for recorded data). Used to scope invalidation:
+           # an event whose affected object is unknown may only withdraw
+           # observations dependent on the same session.
+           session_id: session_id
+         }}
+      end
     end
   end
 
@@ -148,9 +164,13 @@ defmodule ScmRecord.Replay do
   an `:incomplete` event marked `:capture_gap_boundary`, and subsequent bytes
   start a new segment with a fresh parser. No frame can be constructed
   across a gap. A gap of unknown direction affects all active parsers; a
-  gap of known direction affects only that channel. Link records of unknown
-  direction are never concatenated with each other (they may come from
-  different channels): each one is parsed and finalized in isolation.
+  gap of known direction affects only that channel **for synthetic/derived
+  demonstrations**. For recorded evidence (V8) the loss schema carries no
+  verified channel contract, so a directional claim is unproven and every
+  recorded gap affects all active parsers regardless of its claimed
+  direction. Link records of unknown direction are never concatenated with
+  each other (they may come from different channels): each one is parsed
+  and finalized in isolation.
 
   Offsets are relative to the direction's current capture segment. Every
   link event carries a `:source_span` (capture session, segment, direction,
@@ -297,11 +317,18 @@ defmodule ScmRecord.Replay do
   # Buffered partial structures are finalized (never bridged with post-gap
   # bytes) and marked as discontinuous; the next link record of that
   # direction starts a fresh parser in a new segment.
+  #
+  # V8: for recorded evidence an unproven loss scope is global. Admission
+  # already rejects directional claims on recorded gaps; this is the
+  # defence-in-depth half — even if such a gap reached the decoder, no
+  # parser could survive it. Synthetic/derived demonstrations keep the
+  # direction-specific R1 semantics.
   defp close_segments_at_gap(link_states, gap_record, capture) do
     affected =
-      case gap_record.direction do
-        :unknown -> Map.keys(link_states)
-        direction -> [direction]
+      case gap_record do
+        %Record{direction: :unknown} -> Map.keys(link_states)
+        %Record{origin: :recorded} -> Map.keys(link_states)
+        %Record{direction: direction} -> [direction]
       end
 
     Enum.reduce(affected, {[], link_states}, fn direction, {acc, states} ->

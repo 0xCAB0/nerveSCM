@@ -394,4 +394,110 @@ defmodule ScmRecord.PairingTest do
              %Record{source_id: "reply-2"}
            ] = stream.records
   end
+
+  # --- V10 (follow-up review of 1d5a01c): non-message records never pair ----
+  #
+  # A gap marker is not a message: it can be neither the request nor the
+  # reply endpoint of a pair, and a reference written on it must be rejected
+  # explicitly without consuming the referenced request.
+
+  defp annotated_gap(id, direction, time_us, context) do
+    recorded(id, direction, time_us, nil, %{"gap" => true, "context" => context})
+    |> Map.delete("hex")
+  end
+
+  defp pairings_of(dir, records) do
+    path = Path.join(dir, "v10-#{System.unique_integer([:positive])}.json")
+
+    File.write!(
+      path,
+      :json.encode(%{
+        "schema_version" => 1,
+        "session" => "pairing-session",
+        "records" => records
+      })
+    )
+
+    {:ok, stream} = Replay.load_stream(path)
+    {Replay.pairings(stream), Replay.decode_events(stream)}
+  end
+
+  test "a gap cannot serve as the request endpoint", %{dir: dir} do
+    gap_request =
+      annotated_gap("req-1", "pc_to_cnc", 1000, %{
+        "role" => "request",
+        "service" => "read_object",
+        "family_decimal" => 181,
+        "loss_ref" => "loss-1"
+      })
+
+    [{_id, decoded}] = application_events(decode(dir, [gap_request, reply()]))
+
+    assert decoded.correlation == :uncorrelated
+    assert Enum.any?(decoded.notes, &String.contains?(&1, "gap"))
+  end
+
+  test "a gap carrying a reply reference is rejected and never consumes the request", %{dir: dir} do
+    gap_ref = %{
+      "role" => "reply",
+      "family_decimal" => 181,
+      "request_ref" => "req-1"
+    }
+
+    # The clean reply precedes the gap: it resolves, and the gap's reference
+    # is rejected explicitly without consuming the request.
+    {pairings, events} =
+      pairings_of(dir, [
+        request(),
+        reply("reply-1", 2000),
+        annotated_gap("gap-1", "cnc_to_pc", 2500, gap_ref)
+      ])
+
+    assert pairings["gap-1"] == {:error, {:reference_on_gap, "gap-1"}}
+    assert pairings["reply-1"] == {:ok, "req-1"}
+
+    [{_, decoded}] = application_events(events)
+    assert decoded.correlation == :correlated
+    assert decoded.values.programme_number == 83
+
+    # The gap between request and reply: the reply is rejected for crossing
+    # the gap — never because the gap "used" the request first.
+    {pairings2, _events2} =
+      pairings_of(dir, [
+        request(),
+        annotated_gap("gap-1", "cnc_to_pc", 1500, gap_ref),
+        reply("reply-1", 2000)
+      ])
+
+    assert pairings2["gap-1"] == {:error, {:reference_on_gap, "gap-1"}}
+    assert pairings2["reply-1"] == {:error, {:cross_gap_reference, "req-1", "gap-1"}}
+  end
+
+  test "an empty request payload is rejected with an explicit reason", %{dir: dir} do
+    empty_request = Map.put(request(), "payload", "")
+    {pairings, events} = pairings_of(dir, [empty_request, reply()])
+
+    assert pairings["reply-1"] == {:error, {:empty_request_payload, "req-1"}}
+
+    [{_, decoded}] = application_events(events)
+    assert decoded.correlation == :uncorrelated
+  end
+
+  test "a request candidate that is itself a reply is ambiguous", %{dir: dir} do
+    ambiguous =
+      request("req-1", 1000, %{
+        "context" => %{
+          "role" => "request",
+          "service" => "read_object",
+          "family_decimal" => 181,
+          "request_ref" => "req-0"
+        }
+      })
+
+    [{_, decoded}] =
+      application_events(decode(dir, [request("req-0", 500), ambiguous, reply("reply-1", 2000)]))
+
+    assert decoded.correlation == :uncorrelated
+    assert Enum.any?(decoded.notes, &String.contains?(&1, "ambiguous"))
+  end
 end

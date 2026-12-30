@@ -37,8 +37,15 @@ defmodule ScmRecord.Capture.Evidence do
     * each loss must be marked by a gap record in the export, placed between
       its neighbouring records, and each gap record must sit on one loss, so
       no replay structure can be presented as continuous across lost bytes;
+    * a gap record must not claim a known direction (V8): the v1 loss schema
+      binds offsets and lengths, not channels, so a directional loss scope
+      is unproven. Unproven scope is global — the gap affects every parser.
+      A narrower scope needs an explicitly defined, verified channel
+      contract in a future schema version, never an annotation;
     * bytes declared uncertain after a loss are listed as excluded record
-      ids: observed, but not qualified for interpretation;
+      ids: observed, but not qualified for interpretation. Their byte count
+      is the **union** of the uncertain ranges (overlapping ranges are never
+      double-counted) and can never exceed the observed raw bytes;
     * the evidence class must be `serial_bytes`. Host counter journals are a
       different class and are never admitted as recordings.
 
@@ -491,6 +498,12 @@ defmodule ScmRecord.Capture.Evidence do
     ref = gap.context["loss_ref"]
 
     cond do
+      # V8: the loss schema carries no channel binding, so a directional
+      # claim on a gap is unproven. Reject it at admission; replay treats
+      # recorded gaps as global as well (defence in depth).
+      gap.direction != :unknown ->
+        {:error, {:gap_direction_not_evidenced, gap.source_id, gap.direction}}
+
       not (is_binary(ref) and String.trim(ref) != "") ->
         {:error, {:gap_without_loss_reference, gap.source_id}}
 
@@ -560,7 +573,29 @@ defmodule ScmRecord.Capture.Evidence do
             end),
             do: record.source_id
 
-      {:ok, %{bytes: Enum.sum(Enum.map(ranges, fn {a, b} -> b - a end)), record_ids: ids}}
+      # V9 (bonus): overlapping uncertain ranges count once — the union,
+      # never the sum. The union is a subset of the observed recording.
+      bytes =
+        ranges
+        |> merge_ranges()
+        |> Enum.map(fn {a, b} -> b - a end)
+        |> Enum.sum()
+
+      if bytes <= raw_size do
+        {:ok, %{bytes: bytes, record_ids: ids}}
+      else
+        {:error, {:uncertain_bytes_exceed_raw, bytes, raw_size}}
+      end
     end
+  end
+
+  # Merge half-open [start, stop) ranges into their disjoint union.
+  defp merge_ranges(ranges) do
+    ranges
+    |> Enum.sort()
+    |> Enum.reduce([], fn
+      {a, b}, [{pa, pb} | rest] when a <= pb -> [{pa, max(pb, b)} | rest]
+      {a, b}, acc -> [{a, b} | acc]
+    end)
   end
 end
