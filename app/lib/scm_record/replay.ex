@@ -40,6 +40,7 @@ defmodule ScmRecord.Replay do
   never modified.
   """
 
+  alias ScmRecord.Replay.Pairing
   alias ScmRecord.Replay.Record
 
   # Intentionally limited small-capture importer bounds (R4). Larger
@@ -161,6 +162,10 @@ defmodule ScmRecord.Replay do
   contributing record, then by segment offset.
   """
   def decode_events(%__MODULE__{records: records, session_id: capture}) do
+    # Recorded pairings are resolved at capture level (S03): a context label
+    # alone never makes a reply correlated.
+    pairings = Pairing.resolution(records)
+
     {events, link_states} =
       Enum.reduce(records, {[], %{}}, fn record, {acc, link_states} ->
         cond do
@@ -170,9 +175,7 @@ defmodule ScmRecord.Replay do
             {[{:gap, record} | Enum.reverse(closed)] ++ acc, link_states}
 
           record.layer == :application ->
-            # An absent or empty context map means "no documented object
-            # context": pass nil so the reply is honestly uncorrelated.
-            context = if record.context == %{}, do: nil, else: record.context
+            {context, note} = decode_context(record, pairings)
 
             decoded =
               ScmRecord.Protocol.Application.decode(
@@ -181,6 +184,7 @@ defmodule ScmRecord.Replay do
                 provenance: record.source
               )
 
+            decoded = if note, do: %{decoded | notes: decoded.notes ++ [note]}, else: decoded
             {[{:application, record, decoded} | acc], link_states}
 
           record.layer == :link ->
@@ -245,6 +249,48 @@ defmodule ScmRecord.Replay do
       end)
 
     Enum.reverse(events) ++ trailing
+  end
+
+  @doc """
+  Capture-level pairing resolution for review: a map of reply record id to
+  `{:ok, request_id}` or `{:error, reason}` (see `ScmRecord.Replay.Pairing`).
+  """
+  def pairings(%__MODULE__{records: records}), do: Pairing.resolve(records)
+
+  # The context handed to the decoder is decided by the pairing outcome:
+  #   * resolved   — the request's declarations are inherited and the exact
+  #                   request id becomes the trace-backed reference;
+  #   * rejected   — no context: the reply is uncorrelated, so the reducer
+  #                   withdraws the session's values rather than keep a
+  #                   previous one as current;
+  #   * no reference — an `example` label on *recorded* data is dropped (it
+  #                   is an annotation there, never a documented manual pair);
+  #                   every other context is passed on as supplied.
+  defp decode_context(record, pairings) do
+    case Map.fetch(pairings, record.source_id) do
+      {:ok, {:ok, request_id, inherited}} ->
+        context =
+          record.context
+          |> Map.delete("example")
+          |> Map.merge(inherited)
+          |> Map.put("request_ref", request_id)
+
+        {context,
+         "pairing resolved: request #{request_id} precedes the reply in the same uninterrupted session"}
+
+      {:ok, {:error, reason}} ->
+        {nil, "pairing rejected (#{inspect(reason)}): reply treated as uncorrelated"}
+
+      :error ->
+        labelled? = match?(%{"example" => example} when is_binary(example), record.context)
+
+        if record.origin == :recorded and labelled? do
+          {Map.delete(record.context, "example"),
+           "example label ignored on recorded data: context is an annotation without a resolved request"}
+        else
+          {if(record.context == %{}, do: nil, else: record.context), nil}
+        end
+    end
   end
 
   # A gap ends the contiguous capture segment of every affected direction.
