@@ -45,6 +45,91 @@ overlapping activity ranges, so traffic volume cannot identify calibration.
 | S07–S09 · Account for, compare and validate a recording | Blocked | Requires an admitted recording (G05). |
 | S10–S13 · Native build, candidate, pilot scoring, replacement design | Deferred | Separately approved bench and scope; no live CNC access follows from this roadmap. |
 
+## Next steps
+
+Solid green: done and committed. Amber: open software work. Blue: owner /
+site decisions and evidence. Grey: deferred, separately approved. Dashed
+edges are prerequisites, not authorizations — no step grants live CNC access.
+
+```mermaid
+flowchart TD
+    subgraph done["Done · committed on main"]
+        S01["S01 reproduce + browser<br/>44 checks · de7c4a8"]
+        S02["S02 evidence admission<br/>d58b352"]
+        S03["S03 recorded pairing<br/>8be3abb"]
+        S04["S04 boundaries<br/>ff140cb"]
+    end
+
+    S01 --> G02["G02 owner disposition<br/>3A / 3A.1 / D30 / D31 · one SHA"]
+    S02 --> G02
+    S03 --> G02
+    S04 --> G02
+
+    subgraph parallel["In parallel · no new machine access"]
+        G01["G01 name the first useful field<br/>owner + operator"]
+        F01["F01 locate an existing recording<br/>site lead + SCM / NUM"]
+        F02["F02 current controller records<br/>CNC technician"]
+        F03["F03 labels vs drawings<br/>technician + operator"]
+        F04["F04 review temporary XP access<br/>site IT + owner"]
+        S05["S05 verifiable journal completion<br/>V5 · tools developer"]
+        S06["S06 qualify host counters<br/>V6–V7 · tools developer"]
+    end
+
+    S05 --> G03["G03 more host data?<br/>owner + technician"]
+    S06 --> G03
+    F04 -.-> G03
+
+    F01 --> G04["G04 approve observation plan<br/>owner + CNC technician"]
+    F02 -.-> G04
+    G04 --> F05["F05 deliver sealed original trace<br/>custodian + engineer"]
+    F05 --> G05["G05 admit the trace to 3B<br/>owner + reviewer"]
+    G02 -.-> S07
+    G05 --> S07["S07 account for the recording"]
+    S07 --> S08["S08 compare wire interpretations<br/>D4 kept open"]
+    S08 --> S09["S09 validate proposed fields<br/>held-out material"]
+    G01 -.-> S09
+    F02 -.-> G06
+    F03 -.-> G06
+    S09 --> G06["G06 approve supported fields<br/>reviewer + operator"]
+
+    subgraph later["Sprint 4+ · separately approved bench and scope"]
+        F06["F06 inventory disconnected Pi bench"]
+        S10["S10 native aarch64 suite"]
+        S11["S11 read-only candidate image"]
+        F07["F07 isolation design review"]
+        G07["G07 disconnected acceptance + rollback"]
+        G08["G08 approve limited site pilot"]
+        F08["F08 independent pilot observations"]
+        S12["S12 score the pilot"]
+        G09["G09 release a named version"]
+        G10["G10 first operating review"]
+    end
+
+    S01 -.-> S10
+    F06 --> S10 --> S11
+    G06 -.-> S11
+    F07 -.-> G07
+    S11 --> G07 --> G08 --> F08 --> S12 --> G09 --> G10
+
+    subgraph separate["Separate program · never implied by monitoring"]
+        G11["G11 replacement assessment"] --> S13["S13 supported replacement design"] --> F09["F09 cutover plan + safety validation"]
+    end
+
+    classDef doneNode fill:#d3f9d8,stroke:#2b8a3e,color:#000
+    classDef openNode fill:#fff3bf,stroke:#e67700,color:#000
+    classDef decisionNode fill:#d0ebff,stroke:#1971c2,color:#000
+    classDef deferredNode fill:#e9ecef,stroke:#868e96,color:#000
+    class S01,S02,S03,S04 doneNode
+    class S05,S06,S07,S08,S09 openNode
+    class G01,G02,G03,G04,G05,G06,F01,F02,F03,F04,F05 decisionNode
+    class F06,S10,S11,F07,G07,G08,F08,S12,G09,G10,G11,S13,F09 deferredNode
+```
+
+The critical path to Sprint 3B is **F01 → G04 → F05 → G05** (evidence), with
+**G02** (software disposition) required before S07. If no original timed
+bytes exist, the search closes with a documented negative result and 3B
+stays on hold — another calibration or WMI run cannot substitute.
+
 ## Review this update
 
 From the repository root, using the [locked development environment](README.md#development-environment).
