@@ -4,8 +4,9 @@ Start with the root README.md, then [ROADMAP.md](ROADMAP.md) for the current
 status and the next decision. This is an **implemented** offline-only
 Elixir/Phoenix project for a specific woodworking CNC: an SCM Record 132 TV
 with a NUM Power 1040W. Sprints 1–2 are reviewed; Sprint 3A, 3A.1 (D29), the
-calibration notebook (D30), the review tasks S01–S04 (D31) and the follow-up
-review's residual findings V8–V11 (D32) are implemented and await owner
+calibration notebook (D30), the review tasks S01–S04 (D31), the follow-up
+review's residual findings V8–V11 (D32) and the owner-authorized notebook
+repairs S05–S06 (D33) are implemented and await owner
 review (G02). The pure engine lives in `app/lib/scm_record/`,
 the replay-only LiveView in `app/lib/scm_record_web/`, and the standalone
 field tools in `tools/`.
@@ -23,17 +24,19 @@ material as the technical reference, never as software to execute.
 ## Current state and where to look
 
 - [ROADMAP.md](ROADMAP.md) — milestone status, the review task register
-  (S01–S04 done, S05–S06 open), owner decisions and Sprint 3B entry criteria.
+  (S01–S06 done, pending owner review), owner decisions and Sprint 3B entry criteria.
 - `docs/decisions.md` — D1–D14 (Sprints 1–2, reviewed), Sprint 3A D15–D22,
   field findings D23–D25, layout D26, host work D27–D28, protocol ranking D29,
-  the notebook D30, the evidence/pairing/boundary decisions D31 and the
-  residual-finding decisions D32 (V8–V11);
+  the notebook D30, the evidence/pairing/boundary decisions D31, the
+  residual-finding decisions D32 (V8–V11) and the notebook-repair decisions
+  D33 (S05–S06);
   `docs/verification.md` — executed evidence and limitations.
 - `sprint3_readiness_review.md` — the independent review that drove
   Sprint 3A (findings R1–R6, all addressed with regression tests). The
   30-Dec review (V1–V7) drove D31 and its follow-up (V8–V11, baseline
   `1d5a01c`) drove D32; both documents stay with the owner's material under
-  `.private/reports/`. V5–V7 (the Python notebook) remain open as S05–S06.
+  `.private/reports/`. V5–V7 (the Python notebook) were repaired by S05–S06
+  (D33), owner-authorized on 2026-12-30.
 - `.private/context-2026-12-27/` — the 27 Dec field-visit bundle (private,
   git-ignored): context, photos, registry export, counter CSVs and
   `field-findings.json`. Host WMI settings/counters are **diagnostic
@@ -52,9 +55,11 @@ material as the technical reference, never as software to execute.
 - Run everything from `app/` inside `nix develop` (or direnv):
   `mix regression` = format check + warning-free compile + full suite
   (247 tests); `python3 -B ../tools/test_calibration.py -b` = the standalone
-  notebook suite (14 tests); `node ../tools/s01_browser_check.mjs "$PWD"` =
+  notebook suite (33 tests); `node ../tools/s01_browser_check.mjs "$PWD"` =
   the real-browser viewer check (44 checks, needs host chromium and node,
   starts and stops the loopback viewer itself).
+  `python3 ../tools/verify_journal.py <dir>` verifies one host journal
+  read-only (D33).
   Hex 2.8.0 bootstrap is recorded in the README; never update committed
   locks silently.
 

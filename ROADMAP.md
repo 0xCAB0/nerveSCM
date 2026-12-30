@@ -1,10 +1,10 @@
 # SCM Record 132 TV implementation roadmap
 
 **30 December 2026 · Tasks S01–S04 of the independent review of
-`4f22053` and the residual findings V8–V11 of the follow-up review of
-`1d5a01c` (both kept with the owner's material, not in Git) are executed
-offline (D31, D32). Owner acceptance (G02) is still open. Sprint 3B is
-blocked:** there is no authorized timestamped recording of the serial bytes,
+`4f22053`, the residual findings V8–V11 of the follow-up review of
+`1d5a01c`, and the owner-authorized notebook repairs S05–S06 (V5–V7) are
+executed offline (D31, D32, D33). Owner acceptance (G02) is still open.
+Sprint 3B is blocked:** there is no authorized timestamped recording of the serial bytes,
 so the wire protocol and machine state remain unverified.
 
 The Elixir/Phoenix application replays data offline. The separate Linux
@@ -25,9 +25,10 @@ separate from test results. See the [decision log](docs/decisions.md) and
 | Sprint 3A continuation · D23–D26 | Implemented; owner review pending | Separate configured, software-reported and electrically measured settings. Host counter epochs and private evidence consolidation. `e3d573c` · 174 tests. |
 | Host documentation · D27–D28 | Recorded separately | Reviewed existing host files and a dated parameter backup. The backup's currency is unknown. `f65d83d`, `ba38d0c`. |
 | Sprint 3A.1 · D29 | Implemented; owner review pending | Ranked channel hypotheses, anchored the private import directory and required independent measurement evidence. `086d532` · 179 tests. |
-| Calibration notebook · D30 | Implemented; owner review pending | Separate keyboard journal and bounded XP counter sampling. One short operator-marked run reviewed offline. `4f22053` · 14 standalone tests. |
+| Calibration notebook · D30 | Repaired (D33); owner review pending | Separate keyboard journal and bounded XP counter sampling. One short operator-marked run reviewed offline. `4f22053` · 14 standalone tests. |
 | Review tasks S01–S04 · D31 | Implemented; owner review pending | Evidence admission, recorded pairing, one measurement policy and a failing-closed storage boundary. `d58b352`, `8be3abb`, `ff140cb` · 224 tests, 44 browser checks. |
 | Residual findings V8–V11 · D32 | Implemented; owner review pending | Global loss scope, an admission-to-qualification path, non-message pairing rules and containment-before-read with single-read digest binding. `1c05247` · 247 tests, 44 browser checks. |
+| Notebook repairs S05–S06 · D33 | Implemented; owner review pending | Committed-sample accounting, a read-only journal verifier, Active/instance/rate qualification and error-gap/query-bound visibility. `93c6439` · 33 notebook tests. |
 
 The manufacturer-tool link is the leading **channel hypothesis**; its wire
 format is undocumented. UNI-TELWAY framing and UNI-TE services remain
@@ -43,8 +44,8 @@ overlapping activity ranges, so traffic volume cannot identify calibration.
 | S03 · Verify recorded request/reply pairs (V2) | Done · `8be3abb` | Capture-level resolver: earlier, unreused, compatible request in the same uninterrupted session with evidenced directions and eligible link evidence. 12 regressions failed first. |
 | S04 · Measurement and storage boundaries (V3–V4) | Done · `ff140cb` | One shared measured-provenance policy; legacy documents downgrade instead of gaining measured status. Root discovery fails clearly; absolute approved root; no path or symlink escape; bounded raw reads. 13 regressions failed first. |
 | V8–V11 · Residual findings of the follow-up review of `1d5a01c` (D32) | Done · `1c05247` | Unproven loss scope is global (admission rejects directional gaps; recorded gaps close every parser); `Capture.Qualification` gates replay and excludes uncertain records; gaps and empty payloads never pair; containment precedes every read, listing reports candidates only, and the export digest binds the single parsed read. 21 regressions failed first. |
-| S05 · Verifiable journal completion (V5) | Open | Committed-sample accounting and an offline journal verifier for the Python notebook. |
-| S06 · Qualify host counters and uncertainty (V6–V7) | Open | `Active` and instance qualification, missing-error policy, query bounds and indeterminate intervals. |
+| S05 · Verifiable journal completion (V5) | Done · `93c6439` | Committed-sample accounting with a preserved, marked partial attempt; read-only `tools/verify_journal.py` checks schema, files, hashes, cardinality, raw-to-row equality, continuity, timing, rates, CSV and termination. 10 regressions failed first. |
+| S06 · Qualify host counters and uncertainty (V6–V7) | Done · `93c6439` | Active validated and rate-gated; run-relative instance policy with optional approved-plan expectation; error-evidence gaps marked; query bounds recorded; recorder failure modes covered. 9 regressions failed first. |
 | S07–S09 · Account for, compare and validate a recording | Blocked | Requires an admitted recording (G05). |
 | S10–S13 · Native build, candidate, pilot scoring, replacement design | Deferred | Separately approved bench and scope; no live CNC access follows from this roadmap. |
 
@@ -63,7 +64,7 @@ flowchart TD
         S04["S04 boundaries<br/>ff140cb · V11 at 1c05247"]
     end
 
-    S01 --> G02["G02 owner disposition<br/>3A / 3A.1 / D30 / D31 / D32 · one SHA"]
+    S01 --> G02["G02 owner disposition<br/>3A / 3A.1 / D30 / D31 / D32 / D33 · one SHA"]
     S02 --> G02
     S03 --> G02
     S04 --> G02
@@ -74,8 +75,8 @@ flowchart TD
         F02["F02 current controller records<br/>CNC technician"]
         F03["F03 labels vs drawings<br/>technician + operator"]
         F04["F04 review temporary XP access<br/>site IT + owner"]
-        S05["S05 verifiable journal completion<br/>V5 · tools developer"]
-        S06["S06 qualify host counters<br/>V6–V7 · tools developer"]
+        S05["S05 verifiable journal completion<br/>V5 · 93c6439"]
+        S06["S06 qualify host counters<br/>V6–V7 · 93c6439"]
     end
 
     S05 --> G03["G03 more host data?<br/>owner + technician"]
@@ -122,8 +123,8 @@ flowchart TD
     classDef openNode fill:#fff3bf,stroke:#e67700,color:#000
     classDef decisionNode fill:#d0ebff,stroke:#1971c2,color:#000
     classDef deferredNode fill:#e9ecef,stroke:#868e96,color:#000
-    class S01,S02,S03,S04 doneNode
-    class S05,S06,S07,S08,S09 openNode
+    class S01,S02,S03,S04,S05,S06 doneNode
+    class S07,S08,S09 openNode
     class G01,G02,G03,G04,G05,G06,F01,F02,F03,F04,F05 decisionNode
     class F06,S10,S11,F07,G07,G08,F08,S12,G09,G10,G11,S13,F09 deferredNode
 ```
@@ -144,8 +145,9 @@ git diff --stat 1d5a01c..HEAD
 nix develop
 cd app
 mix regression                              # 247 tests
-python3 -B ../tools/test_calibration.py -b   # 14 tests
+python3 -B ../tools/test_calibration.py -b   # 33 tests
 node ../tools/s01_browser_check.mjs "$PWD"   # 44 checks; needs host chromium + node
+python3 ../tools/verify_journal.py <journal-dir>   # read-only journal verifier
 ```
 
 - [ ] Review [evidence admission](app/lib/scm_record/capture/evidence.ex) and
@@ -168,6 +170,10 @@ node ../tools/s01_browser_check.mjs "$PWD"   # 44 checks; needs host chromium + 
   [R1–R6 mapping](docs/verification.md#r1r6-regression-mapping): containment
   precedes every read, listing reports candidates only, and the export
   digest binds the single parsed read (V11).
+- [ ] Review the [journal verifier](tools/verify_journal.py) and the
+  [notebook regressions](tools/test_calibration.py): a snapshot counts only
+  when fully durable, partial material is preserved and marked, Active and
+  instance policy gate rates, and error gaps are never dated (V5–V7, D33).
 - [ ] Record findings and owner disposition (G02) against one SHA.
 
 Known limits of this update: raw verification is bounded, not streamed (the
@@ -175,7 +181,9 @@ library keeps its no-open-handle guard); measurement independence is checked
 by identifier, so a reviewer must still confirm that two identifiers denote
 different instruments; the browser check drives headless Chromium, not a
 human operator; qualification and pairing are structural, not semantic — no
-field is validated before S07–S09; the notebook findings V5–V7 are untouched.
+field is validated before S07–S09; the journal verifier certifies structure,
+not calibration, and does not certify pre-D33 journals; the notebook lock is
+per capture parent, not cross-laptop.
 
 ## Open decisions (owner, technician, reviewer)
 

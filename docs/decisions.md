@@ -728,6 +728,78 @@ invalidation) stay open and unchanged. No production field is validated;
 Sprint 3B remains blocked on an admitted recording (G04/F05/G05), and G02
 requires the owner's disposition of this work against one SHA.
 
+## Notebook-repair decisions (2026-12-30, D33) — S05–S06 (V5–V7), owner-authorized
+
+The owner (Alvaro Cabo, Paso4) authorized S05–S06 on 2026-12-30, so D30 is
+repaired rather than deferred; G02 covers D32 plus the repaired D30 against
+one final SHA. Executed entirely offline with failing-before synthetic
+regressions (19 new tests; 29 failures before the fixes, four coverage tests
+passing by design). The Elixir application, its 247 tests, both lockfiles and
+every protocol hypothesis are unchanged. The named reviewer for G02 is
+Alvaro Cabo (Paso4); pushing the focused change to `origin/main` for review
+was explicitly authorized.
+
+### D33a · S05 (V5) — a snapshot is committed only when fully durable
+
+`Journal.snapshot` writes and fsyncs the raw reply, then every instance row,
+and only then increments the committed `samples` count. An interruption
+leaves a marked `partial_sample` (attempt number, raw_written, rows_written,
+expected_rows) in the manifest; the partial raw file and rows are preserved
+for diagnosis, never deleted, and never counted. `closed=true` with matching
+hashes alone still does not certify completeness — the committed count and
+the partial marker do. A clean marker-only run is valid as markers.
+
+### D33b · S05 — a read-only offline verifier
+
+New `tools/verify_journal.py` (no writes, no host contact) certifies one
+journal directory: schema and classification, required file set, exact sizes
+and SHA-256, row cardinality, raw-to-row equality (counters, errors, Active),
+instance continuity, monotonic timing and query bounds, rate recomputation,
+CSV agreement and termination status. It surfaces a polling failure hidden
+behind `reason=operator_stop` (V7), recomputes epoch-total rates as total
+delta over total eligible elapsed time (never an average of unequal-window
+rates), and labels each inter-sample interval against the operator markers
+using the conservative window from the first query start through the second
+receipt — an interval whose uncertainty crosses a marker is `indeterminate`.
+Exit 0 only for a complete, internally consistent journal. A passing
+verification is structural, not a calibration claim. Pre-D33 journals lack
+the new row fields and are not certified by this stricter verifier; they
+remain historical evidence under D30's separate offline review.
+
+### D33c · S06 (V6) — Active, instance policy and rate gating
+
+`Active` is validated (TRUE/FALSE); a missing value stays unknown (`None`),
+a malformed value rejects the reply. Access success, expected-instance
+evidence and comparison suitability are separate results; `--check` reports
+the observed instance count and Active=TRUE count without certifying
+identity. The expected-instance policy is **run-relative by default** (the
+first successful sample defines the set); an approved plan may tighten it
+with `--expect-count N` or `--expect-instance NAME` (repeatable), enforced by
+`Counters(expected=…)`. No COM port is ever inferred from a P-label. Rates
+require `Active=TRUE` on both endpoint samples and are withheld across any
+TRUE/FALSE/unknown change (`rate_withheld="active_not_true"`).
+
+### D33d · S06 (V7) — error gaps, query bounds and failure visibility
+
+An error counter present in one sample and absent in the next breaks error
+comparability: the gap is marked (`error_gap`), never silently bridged, and
+no reset time or cause is inferred; a decrease is detected only between
+adjacent samples sharing the key. Rows record `query_start_ms` alongside
+`received_ms`/`query_ms`. Recorder failure modes (failed login, lost master,
+late last reply, denial, timeout, bad data after a valid prefix, interrupt,
+one recorder per capture parent) are covered by synthetic tests; no real
+host is contacted.
+
+### Limits recorded (unchanged operational restrictions)
+
+The exclusive lock is per capture parent and cannot coordinate two laptops.
+The 15-minute polling budget starts after connection setup and local marking
+can continue afterwards; it is not a tested maximum Windows workload. The
+reply limit checks accumulated output on timeout or after the read; bounded
+reads were not adopted (no strict memory limit was required). No new XP
+observation, serial handle, protocol request or machine change is implied;
+Sprint 3B and the hardware gates are unchanged.
+
 ## D1 · Private material location
 
 The README's proposed layout (`.private/originals`, `.private/research`) was

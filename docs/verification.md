@@ -795,3 +795,51 @@ design. Full failing output: `.private/reports/v8-v11-20261230/failing-before.tx
 * G02 owner disposition pending against the new SHA; Sprint 3B still
   blocked on an admitted recording. D4/D6–D7 open; no protocol claim was
   made or selected.
+
+## 2026-12-30 · Notebook repairs S05–S06 (D33)
+
+Owner-authorized (Alvaro Cabo, Paso4) on 2026-12-30; D30 repaired rather
+than deferred. Entirely offline: no XP or CNC contact, no device request, no
+installation, no network beyond the authorized push of the focused change.
+Environment unchanged: Erlang/OTP 28 (ERTS 16.4.0.10), Elixir 1.19.7,
+Python 3.14.11, Nix 2.35.6.
+
+### Failing regressions before each correction
+
+19 new synthetic tests in `tools/test_calibration.py`; **29 failed on the
+unfixed notebook** (3 assertion failures + 26 errors). Four recorder
+failure-mode coverage tests (failed login, lost master, late last reply, bad
+data after a valid prefix) passed by design. Full output:
+`.private/reports/v8-v11-20261230/s05-s06-failing-before.txt`.
+
+| Task | New tests | Failed before the fix | After |
+|---|---|---|---|
+| S05 · committed-sample accounting | 3 | 3 — a snapshot interrupted before the raw file, before the first row, or before the second row still counted `samples=1` with no partial marker; disk-full during raw sync counted a sample | 3 pass |
+| S05 · read-only verifier | 7 | 7 — no verifier existed; clean/marker-only journals, nine corruptions, five incomplete-termination cases, hidden polling failure and read-only guarantee all unchecked | 7 pass |
+| S06 · Active / instance / rate gating | 4 | 4 — malformed Active accepted and discarded; a rate produced across TRUE→FALSE; no expected-instance policy; error-evidence gap unmarked | 4 pass |
+| S06 · recorder failures + check evidence | 5 | 1 — check mode did not report instance evidence separately (four failure-mode tests were coverage of existing behaviour) | 5 pass |
+
+### Suites after the corrections
+
+* `python3 -B ../tools/test_calibration.py -b`: **33 tests, OK** (was 14).
+  Output: `.private/reports/v8-v11-20261230/s05-s06-passing-after.txt`.
+* `mix regression`: **247 tests, 0 failures** — the Elixir application was
+  not changed by D33; guards and R1–R6 remain green.
+* Verifier CLI smoke test: a clean synthetic journal verifies (exit 0) with
+  correct epoch-total rates; a tampered counter is rejected. Run read-only
+  against the real 29-Dec journal it reports 88 findings and declines to
+  certify — expected, because pre-D33 rows lack `active`/`query_start_ms`.
+  That journal is untouched historical evidence (D30); report:
+  `.private/reports/v8-v11-20261230/verifier-on-preD33-journal.json`.
+
+### Limits and outstanding
+
+* The verifier certifies structural completeness and internal consistency,
+  not calibration; host counters stay diagnostic metadata.
+* Pre-D33 journals are not certified by the stricter verifier (missing new
+  fields); they remain valid under D30's separate review.
+* The lock is per capture parent (not cross-laptop); the 15-minute budget is
+  not a tested Windows workload maximum; bounded reads were not adopted.
+* G02 owner disposition pending against the final SHA (D32 + D33); Sprint 3B
+  still blocked on an admitted recording. D4/D6–D7 open; no protocol claim
+  made or selected.

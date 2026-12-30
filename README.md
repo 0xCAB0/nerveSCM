@@ -19,7 +19,9 @@ notebook (D30), the independent review's tasks S01–S04 (D31: evidence
 admission, recorded pairing, measurement and storage boundaries) and the
 follow-up review's residual findings V8–V11 (D32: global loss scope, a
 qualification path, non-message pairing rules, containment before reads)
-are implemented and awaiting owner review. No timestamped serial byte
+and the owner-authorized notebook repairs S05–S06 (D33: verifiable journal
+completion and host-counter qualification) are implemented and awaiting
+owner review. No timestamped serial byte
 recording from this machine has validated the protocol candidates. Sprint 3B
 remains blocked. See the [implementation roadmap](ROADMAP.md) for the review
 checklist, supporting evidence and remaining prerequisites.
@@ -86,9 +88,10 @@ mix compile --warnings-as-errors
 mix test                 # full deterministic offline suite
 mix regression           # alias: all three of the above, one command (247 tests)
 mix phx.server           # local viewer on http://127.0.0.1:4100/observer
-python3 -B ../tools/test_calibration.py -b   # standalone notebook suite (14 tests)
+python3 -B ../tools/test_calibration.py -b   # standalone notebook suite (33 tests)
 node ../tools/s01_browser_check.mjs "$PWD"   # real-browser viewer check (44 checks;
                                            # host chromium + node; starts/stops the viewer)
+python3 ../tools/verify_journal.py <dir>     # read-only verifier for one host journal
 ```
 
 `mix regression` is the offline synthetic-regression command: no network,
@@ -152,6 +155,21 @@ A dash on screen or blank error field in CSV means unobserved.
 Raw successful WMI replies are preserved privately as `sample-NNN.bin`.
 No serial messages are collected. These
 journals have their own metadata schema; do not use them as replay manifests.
+
+Since D33 a snapshot is counted only after its raw reply and every instance
+row are durable; an interruption leaves a marked `partial_sample`, preserved
+for diagnosis. `Active` is validated (TRUE/FALSE); rates require `Active=TRUE`
+on both endpoint samples and are withheld across any change. The
+expected-instance policy is run-relative by default; an approved plan may
+tighten it with `--expect-count N` or `--expect-instance NAME`. An error
+counter that disappears is marked (`error_gap`), never dated or caused.
+Verify one journal read-only with `python3 ../tools/verify_journal.py <dir>`:
+it checks schema, files, hashes, cardinality, raw-to-row equality, continuity,
+timing, rates, CSV and termination, and reports epoch-total rates and
+indeterminate intervals. A passing verification is structural, not a
+calibration claim; pre-D33 journals are not certified by it. The exclusive
+lock is per capture parent (not cross-laptop), and the 15-minute budget is
+not a tested maximum Windows workload.
 
 Run the standalone synthetic tests with `python3 -B ../tools/test_calibration.py -b`.
 They require no SSH connection or field bundle.
