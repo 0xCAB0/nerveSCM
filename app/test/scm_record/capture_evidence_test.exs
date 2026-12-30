@@ -11,7 +11,9 @@ defmodule ScmRecord.CaptureEvidenceTest do
   The export carries frame A, a gap marker bound to the loss and frame B.
   """
 
-  use ExUnit.Case, async: true
+  # The approved capture root is application environment (global), so these
+  # tests must not run concurrently with other suites that set it.
+  use ExUnit.Case, async: false
 
   alias ScmRecord.Capture
   alias ScmRecord.Capture.Manifest
@@ -35,8 +37,17 @@ defmodule ScmRecord.CaptureEvidenceTest do
     dir = Path.join(System.tmp_dir!(), "scm-evidence-test-#{System.unique_integer()}")
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)
+
+    # Approved capture root for the import path (review V4).
+    previous = Application.fetch_env(:scm_record, :capture_dir)
+    on_exit(fn -> restore_env(previous) end)
+    Application.put_env(:scm_record, :capture_dir, dir)
+
     %{dir: dir}
   end
+
+  defp restore_env({:ok, value}), do: Application.put_env(:scm_record, :capture_dir, value)
+  defp restore_env(:error), do: Application.delete_env(:scm_record, :capture_dir)
 
   defp hex(bytes),
     do:
@@ -127,7 +138,7 @@ defmodule ScmRecord.CaptureEvidenceTest do
     path
   end
 
-  defp evidence(dir, overrides \\ %{}) do
+  defp evidence(dir, overrides) do
     raw = File.read!(Path.join(dir, "raw.bin"))
     derived = File.read!(Path.join(dir, "stream.json"))
 
@@ -152,7 +163,7 @@ defmodule ScmRecord.CaptureEvidenceTest do
     )
   end
 
-  defp write_manifest(dir, evidence_map, overrides \\ %{}) do
+  defp write_manifest(dir, evidence_map, overrides) do
     raw = File.read!(Path.join(dir, "raw.bin"))
 
     doc =

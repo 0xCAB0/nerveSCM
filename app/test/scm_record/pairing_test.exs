@@ -25,7 +25,7 @@ defmodule ScmRecord.PairingTest do
     %{dir: dir}
   end
 
-  defp recorded(id, direction, time_us, hex, extra \\ %{}) do
+  defp recorded(id, direction, time_us, hex, extra) do
     Map.merge(
       %{
         "source_id" => id,
@@ -90,7 +90,7 @@ defmodule ScmRecord.PairingTest do
     )
   end
 
-  defp negative(id \\ "neg-1", time_us \\ 2000, extra \\ %{}) do
+  defp negative(id, time_us, extra) do
     recorded(id, "cnc_to_pc", time_us, "FD", %{
       "context" => %{"role" => "reply", "family_decimal" => 181, "request_ref" => "req-1"}
     })
@@ -340,7 +340,7 @@ defmodule ScmRecord.PairingTest do
 
   test "negative answers: a resolved one invalidates its key, an unresolved one withdraws the session",
        %{dir: dir} do
-    resolved = observe(decode(dir, [request(), reply(), negative("neg-1", 3000)]))
+    resolved = observe(decode(dir, [request(), reply(), negative("neg-1", 3000, %{})]))
     observation = State.fetch(resolved, :programme_number)
     assert observation.quality == :unknown
     assert Enum.any?(observation.notes, &String.contains?(&1, "negative answer"))

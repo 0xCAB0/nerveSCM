@@ -8,7 +8,9 @@ defmodule ScmRecord.CaptureTest do
   exists in this project yet, and nothing here is committed or private.
   """
 
-  use ExUnit.Case, async: true
+  # The approved capture root is application environment (global), so these
+  # tests must not run concurrently with other suites that set it.
+  use ExUnit.Case, async: false
 
   alias ScmRecord.Capture
   alias ScmRecord.Capture.Manifest
@@ -23,22 +25,33 @@ defmodule ScmRecord.CaptureTest do
       root = repository_root_of(File.cwd!())
       expected = Path.join(root, Path.join(".private", "captures"))
 
-      assert Capture.capture_dir() == expected
-      assert Path.type(Capture.capture_dir()) == :absolute
+      # Without an explicit setting (the module setup approves a temporary
+      # directory for the import tests; drop it for this check only).
+      previous = Application.fetch_env(:scm_record, :capture_dir)
+      on_exit(fn -> restore_env(previous) end)
+      Application.delete_env(:scm_record, :capture_dir)
+
+      assert {:ok, ^expected} = Capture.capture_dir()
+      assert Path.type(expected) == :absolute
 
       if File.cwd!() != root,
-        do: refute(Capture.capture_dir() == Path.expand(".private/captures"))
+        do: refute(expected == Path.expand(".private/captures"))
     end
 
-    test "an explicit :capture_dir setting wins and is expanded" do
+    test "an explicit :capture_dir setting must be absolute; relative settings are refused" do
       previous = Application.fetch_env(:scm_record, :capture_dir)
       on_exit(fn -> restore_env(previous) end)
 
       Application.put_env(:scm_record, :capture_dir, "/synthetic/absolute/captures")
-      assert Capture.capture_dir() == "/synthetic/absolute/captures"
+      assert {:ok, "/synthetic/absolute/captures"} = Capture.capture_dir()
 
+      # A relative setting would depend on the working directory (review V4).
       Application.put_env(:scm_record, :capture_dir, "synthetic/relative")
-      assert Capture.capture_dir() == Path.expand("synthetic/relative")
+
+      assert {:error, {:capture_dir_must_be_absolute, "synthetic/relative"}} =
+               Capture.capture_dir()
+
+      assert {:error, {:capture_dir_must_be_absolute, "synthetic/relative"}} = Capture.list()
     end
 
     defp repository_root_of(dir) do
@@ -64,6 +77,13 @@ defmodule ScmRecord.CaptureTest do
     dir = Path.join(System.tmp_dir!(), "scm-capture-test-#{System.unique_integer()}")
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)
+
+    # The temporary directory is the approved capture root for this test
+    # (review V4: every imported path must lie inside the approved root).
+    previous = Application.fetch_env(:scm_record, :capture_dir)
+    on_exit(fn -> restore_env(previous) end)
+    Application.put_env(:scm_record, :capture_dir, dir)
+
     %{dir: dir}
   end
 
@@ -420,14 +440,20 @@ defmodule ScmRecord.CaptureTest do
         three_tier_settings()
         |> Map.put("measured", %{
           "baud" => 115_200,
-          "evidence" => %{"source" => "scope-test", "confidence" => "electrical, synthetic test"}
+          # Measured values need complete, independent provenance (S04 / V3).
+          "evidence" => %{
+            "source" => "scope-test",
+            "observed_at" => "2026-12-27T17:00:00+01:00",
+            "confidence" => "electrical, synthetic test"
+          }
         })
 
       assert {:ok, manifest} =
                Manifest.validate(manifest_doc_minimal(%{"line_settings" => settings}))
 
       assert manifest.line_settings.measured["baud"] == 115_200
-      assert manifest.line_settings.measured["evidence"].source == "scope-test"
+      # A single source string is normalized to a one-element list.
+      assert manifest.line_settings.measured["evidence"].source == ["scope-test"]
     end
   end
 

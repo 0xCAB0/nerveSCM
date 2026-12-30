@@ -258,13 +258,18 @@ defmodule ScmRecord.FieldDiagnosticsTest do
       assert settings["measured"] == %{}
     end
 
-    test "a wire baud declared inside the software section is rejected" do
+    test "a wire baud declared inside the software section is downgraded, never measured", _ do
       runtime = %{"source" => ["synthetic-scope"], "wire_baud_measured" => 115_200}
       document = doc([sample("T01")], %{"runtime_serial" => runtime})
-      error = {:measurement_in_software_section, "runtime_serial.wire_baud_measured", 115_200}
+      reason = {:measurement_in_software_section, "runtime_serial.wire_baud_measured", 115_200}
 
-      assert {:error, ^error} = FieldDiagnostics.line_settings(document)
-      assert {:error, ^error} = FieldDiagnostics.report(document)
+      # S04 / V3: a legacy document stays readable, but without measured status.
+      assert {:ok, settings} = FieldDiagnostics.line_settings(document)
+      assert settings["measured"] == %{}
+
+      assert {:ok, report} = FieldDiagnostics.report(document)
+      assert report.line_settings["measured"] == %{}
+      assert report.measured_downgrade == reason
     end
 
     test "an independent electrical measurement fills the measured tier with its own provenance" do
@@ -301,7 +306,7 @@ defmodule ScmRecord.FieldDiagnosticsTest do
       assert report.line_settings["measured"]["baud"] == 115_200
     end
 
-    test "a measurement whose source is also a software source is not independent" do
+    test "a measurement whose source is also a software or configured source is downgraded", _ do
       measurement = %{
         "baud" => 115_200,
         "evidence" => %{
@@ -311,21 +316,33 @@ defmodule ScmRecord.FieldDiagnosticsTest do
         }
       }
 
-      assert {:error, {:measurement_not_independent, ["synthetic-wmi"]}} =
-               FieldDiagnostics.line_settings(
+      # S04 / V3: the same shared-source rule as the manifest path, applied as
+      # a downgrade so the legacy document remains readable.
+      assert {:ok, report} =
+               FieldDiagnostics.report(
                  doc([sample("T01")], %{"electrical_measurement" => measurement})
                )
+
+      assert report.line_settings["measured"] == %{}
+
+      assert report.measured_downgrade ==
+               {:invalid_electrical_measurement, {:shared_source, ["synthetic-wmi"]}}
 
       # Configured-value sources count as non-independent as well.
       configured_source = put_in(measurement["evidence"]["source"], ["synthetic-registry"])
 
-      assert {:error, {:measurement_not_independent, ["synthetic-registry"]}} =
-               FieldDiagnostics.line_settings(
+      assert {:ok, report} =
+               FieldDiagnostics.report(
                  doc([sample("T01")], %{"electrical_measurement" => configured_source})
                )
+
+      assert report.line_settings["measured"] == %{}
+
+      assert report.measured_downgrade ==
+               {:invalid_electrical_measurement, {:shared_source, ["synthetic-registry"]}}
     end
 
-    test "a measurement without complete provenance is not admitted" do
+    test "a measurement without complete provenance is downgraded, not admitted", _ do
       valid = %{
         "source" => ["synthetic-scope"],
         "observed_at" => "2026-01-01T10:00:00Z",
@@ -333,7 +350,7 @@ defmodule ScmRecord.FieldDiagnosticsTest do
       }
 
       cases = [
-        {%{"baud" => 115_200}, {:evidence_must_be_a_map, nil}},
+        {%{"baud" => 115_200}, {:missing_evidence, nil}},
         {%{"baud" => 0, "evidence" => valid}, {:baud, 0}},
         {%{"baud" => "not-a-number", "evidence" => valid}, {:baud, "not-a-number"}},
         {%{"baud" => 115_200, "evidence" => Map.delete(valid, "source")}, {:invalid_source, nil}},
@@ -344,20 +361,26 @@ defmodule ScmRecord.FieldDiagnosticsTest do
          {:observed_at, nil}},
         {%{"baud" => 115_200, "evidence" => Map.delete(valid, "confidence")}, {:confidence, nil}},
         {%{"baud" => 115_200, "evidence" => Map.put(valid, "tool", "synthetic")},
-         {:unknown_evidence_fields, ["tool"]}}
+         {:unknown_fields, ["tool"]}}
       ]
 
       for {measurement, detail} <- cases do
-        assert {:error, {:invalid_electrical_measurement, ^detail}} =
-                 FieldDiagnostics.line_settings(
+        assert {:ok, report} =
+                 FieldDiagnostics.report(
                    doc([sample("T01")], %{"electrical_measurement" => measurement})
                  )
+
+        assert report.line_settings["measured"] == %{}
+        assert report.measured_downgrade == {:invalid_electrical_measurement, detail}
       end
 
-      assert {:error, {:invalid_electrical_measurement, {:section_must_be_a_map, 115_200}}} =
-               FieldDiagnostics.line_settings(
+      assert {:ok, report} =
+               FieldDiagnostics.report(
                  doc([sample("T01")], %{"electrical_measurement" => 115_200})
                )
+
+      assert report.measured_downgrade ==
+               {:invalid_electrical_measurement, {:section_must_be_a_map, 115_200}}
     end
 
     test "extracted settings pass the capture manifest contract" do

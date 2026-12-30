@@ -167,7 +167,8 @@ defmodule ScmRecord.Capture.Manifest do
     with {:ok, settings} <- fetch_map(doc, "line_settings"),
          {:ok, configured} <- fetch_settings_tier(settings, "configured", :required),
          {:ok, reported} <- fetch_settings_tier(settings, "software_reported", :optional),
-         {:ok, measured} <- fetch_settings_tier(settings, "measured", :required) do
+         {:ok, measured} <- fetch_settings_tier(settings, "measured", :required),
+         {:ok, measured} <- validate_measured(measured, [configured, reported]) do
       {:ok, %{configured: configured, software_reported: reported, measured: measured}}
     end
   end
@@ -184,6 +185,28 @@ defmodule ScmRecord.Capture.Manifest do
 
       other ->
         {:error, {:missing_or_invalid, key, other}}
+    end
+  end
+
+  # The measured tier passes the one shared provenance policy (S04 / V3):
+  # an empty map is valid; a measurement needs complete evidence that is not
+  # also a configured or software-reported source.
+  defp validate_measured(measured, other_tiers) do
+    case ScmRecord.Capture.Provenance.validate_measured(measured, other_tiers) do
+      {:ok, validated} when validated == %{} ->
+        {:ok, validated}
+
+      {:ok, validated} ->
+        # Evidence uses atom keys here, as in the other tiers.
+        evidence =
+          Map.new(validated["evidence"], fn {key, value} ->
+            {String.to_existing_atom(key), value}
+          end)
+
+        {:ok, Map.put(validated, "evidence", evidence)}
+
+      {:error, detail} ->
+        {:error, {:measured_provenance_invalid, detail}}
     end
   end
 
@@ -351,8 +374,16 @@ defmodule ScmRecord.Capture do
   against its recorded SHA-256 and size, then loads the derived replay
   stream through the strict `ScmRecord.Replay.load_stream/1` contract.
   The derived stream must consist of `:recorded` records and its session
-  identity must equal the manifest's `capture_id`. Nothing is ever written,
-  moved or repaired; the raw recording is only read.
+  identity must equal the manifest's `capture_id`. Since S02 the export
+  must also pass `ScmRecord.Capture.Evidence.admit/4`: an evidence map
+  accounts for every raw byte once, and the raw source is rechecked at the
+  end. Nothing is ever written, moved or repaired; the raw recording is
+  only read.
+
+  Storage boundary (S04): the manifest, raw source and export must all lie
+  inside the approved capture root (`capture_dir/0`) and no path component
+  below it may be a symbolic link. The raw source is read in one piece and
+  is therefore bounded by `max_raw_bytes/0` before anything is read.
 
   There is no transport here: importing a recording never opens a device,
   port or socket, and nothing is transmitted anywhere.
@@ -373,11 +404,15 @@ defmodule ScmRecord.Capture do
          {:ok, doc} <- decode_json(body),
          {:ok, manifest} <- Manifest.validate(doc),
          :ok <- require_evidence(manifest),
+         {:ok, root} <- capture_dir(),
+         :ok <- check_inside(root, manifest_path),
          base_dir = Path.dirname(manifest_path),
          raw_path = Path.expand(manifest.raw_source.path, base_dir),
+         :ok <- check_inside(root, raw_path),
          {:ok, raw} <- read_raw(raw_path, manifest.raw_source),
          {:ok, hash} <- raw_digest(raw, manifest.raw_source, raw_path),
          stream_path = Path.expand(manifest.derived_stream.path, base_dir),
+         :ok <- check_inside(root, stream_path),
          {:ok, stream} <- Replay.load_stream(stream_path),
          :ok <- check_recorded(stream),
          :ok <- check_session(stream, manifest.capture_id),
@@ -393,11 +428,20 @@ defmodule ScmRecord.Capture do
   defp require_evidence(_manifest), do: {:error, :evidence_map_required}
 
   @doc """
-  Lists importable captures in the private capture directory: manifests
-  that pass validation, as `[%{capture_id: id, path: path}]`, sorted by id.
-  Invalid manifests are skipped (they cannot be imported anyway).
+  Lists importable captures as `[%{capture_id: id, path: path}]`, sorted by
+  id. With no argument the directory is the approved capture root; an
+  unresolved or relative root is reported as `{:error, reason}` instead of
+  a guess. Invalid manifests and host journals are skipped.
   """
-  def list(dir \\ capture_dir()) do
+  def list(dir \\ nil)
+
+  def list(nil) do
+    with {:ok, dir} <- capture_dir() do
+      list(dir)
+    end
+  end
+
+  def list(dir) when is_binary(dir) do
     dir
     |> Path.join("*.manifest.json")
     |> Path.wildcard()
@@ -414,52 +458,119 @@ defmodule ScmRecord.Capture do
   end
 
   @doc """
-  The private capture directory (git-ignored by project policy). An explicit
-  `:capture_dir` setting wins; otherwise it is `<repository root>/.private/captures`,
-  with the root located from this application's own position, so the result does
-  not depend on the working directory (`app/` and the repository root resolve
-  to the same directory).
+  The approved capture root as `{:ok, absolute_path}` or `{:error, reason}`.
+
+  An explicit `:capture_dir` setting wins and **must be absolute**: a
+  relative setting would depend on the working directory. Otherwise the
+  root is `<repository root>/.private/captures`, where the repository root
+  is the nearest ancestor of this application that carries both a Git
+  marker and this project's `app/mix.exs` signature. That holds in a
+  regular checkout and in a Git worktree. Without such an ancestor (an
+  unpacked archive, or a build tree outside the repository) discovery
+  fails with `{:capture_root_unresolved, app_dir, depth}`; nothing is
+  guessed and nothing resolves to the filesystem root.
   """
   def capture_dir do
     case Application.get_env(:scm_record, :capture_dir) do
-      nil -> default_capture_dir()
-      dir when is_binary(dir) -> Path.expand(dir)
+      nil ->
+        default_capture_dir()
+
+      dir when is_binary(dir) and dir != "" ->
+        if Path.type(dir) == :absolute,
+          do: {:ok, Path.expand(dir)},
+          else: {:error, {:capture_dir_must_be_absolute, dir}}
+
+      other ->
+        {:error, {:invalid_capture_dir, other}}
     end
   end
 
-  # The default is anchored to the repository, not to the working directory:
-  # the repository root is the nearest ancestor of this application that owns
-  # a Git directory, and the capture directory is `<root>/.private/captures`
-  # (D26: all private material lives under the single ignored root). Without
-  # such an ancestor (an unpackaged copy) the reviewed layout `app/` inside
-  # the repository is assumed. An explicit `:capture_dir` (ideally absolute)
-  # always wins.
-  @default_capture_dir ".private/captures"
-  @ancestor_search_limit 16
-
-  defp default_capture_dir do
-    Path.join(repository_root(), @default_capture_dir)
-  end
-
-  defp repository_root do
-    app_dir = Application.app_dir(:scm_record)
+  @doc """
+  Locates the repository root above `app_dir` (default: this application's
+  build location). Returns `{:ok, root}` or `{:error, reason}`; pure
+  discovery, nothing is created.
+  """
+  def capture_root(app_dir \\ Application.app_dir(:scm_record)) when is_binary(app_dir) do
     find_repository_root(Path.expand(app_dir), 0)
   end
 
+  @default_capture_dir ".private/captures"
+  @ancestor_search_limit 16
+  @root_signature Path.join("app", "mix.exs")
+
+  defp default_capture_dir do
+    with {:ok, root} <- capture_root() do
+      {:ok, Path.join(root, @default_capture_dir)}
+    end
+  end
+
   defp find_repository_root(dir, depth) when depth < @ancestor_search_limit do
-    if git_marker?(dir) do
-      dir
+    if repository?(dir) do
+      {:ok, dir}
     else
       find_repository_root(Path.dirname(dir), depth + 1)
     end
   end
 
   defp find_repository_root(app_dir, _depth),
-    do: Path.expand(Path.join(app_dir, Path.join("..", "..")))
+    do: {:error, {:capture_root_unresolved, app_dir, @ancestor_search_limit}}
+
+  # A Git marker alone is not enough: any enclosing Git directory would
+  # qualify. The project signature must be present as well.
+  defp repository?(dir) do
+    git_marker?(dir) and File.regular?(Path.join(dir, @root_signature))
+  end
 
   defp git_marker?(dir) do
     marker = Path.join(dir, ".git")
     File.dir?(marker) or File.regular?(marker)
+  end
+
+  # --- storage boundary (review V4 / S04) ----------------------------------
+  #
+  # Every path an import touches (the manifest, the raw source and the
+  # export) must lie inside the approved root, and no component from the
+  # root downwards may be a symbolic link, so a link inside the root cannot
+  # redirect a read outside it. Symlink resolution is deliberately strict
+  # rather than canonicalising: a redirected path is refused, not followed.
+
+  defp check_inside(root, path) do
+    root = Path.expand(root)
+    path = Path.expand(path)
+
+    with :ok <- check_prefix(root, path) do
+      check_no_symlink(root, path)
+    end
+  end
+
+  defp check_prefix(root, path) do
+    if path == root or String.starts_with?(path, root <> "/"),
+      do: :ok,
+      else: {:error, {:path_outside_approved_root, path}}
+  end
+
+  defp check_no_symlink(root, path) do
+    root
+    |> relative_components(path)
+    |> Enum.reduce_while(:ok, fn component, :ok ->
+      case File.read_link(component) do
+        {:ok, _target} -> {:halt, {:error, {:path_redirects_outside_approved_root, component}}}
+        {:error, _reason} -> {:cont, :ok}
+      end
+    end)
+  end
+
+  # The root itself and each path component below it, in order.
+  defp relative_components(root, path) do
+    Path.relative_to(path, root)
+    |> Path.split()
+    |> Enum.reject(&(&1 in [".", "/", ""]))
+    |> Enum.map_reduce(root, fn segment, parent ->
+      component = Path.join(parent, segment)
+      {component, component}
+    end)
+    |> elem(0)
+    |> List.insert_at(0, root)
   end
 
   defp read_bounded(path) do
@@ -489,12 +600,30 @@ defmodule ScmRecord.Capture do
   # The raw source is read read-only after its declared size is confirmed,
   # and its content hash is checked against the manifest. The original
   # recording is never modified.
+  @max_raw_bytes 64 * 1024 * 1024
+
+  @doc "Largest raw source that will be read and hashed in one piece."
+  def max_raw_bytes, do: Application.get_env(:scm_record, :max_raw_bytes, @max_raw_bytes)
+
   defp read_raw(path, %{bytes: expected_bytes}) do
     with {:ok, %{size: size}} <- stat(path),
+         :ok <- check_raw_bound(size, path),
          :ok <- check_size(size, expected_bytes, path),
          {:ok, body} <- read(path) do
       {:ok, body}
     end
+  end
+
+  # The raw source is hashed in one piece, so its size is bounded before
+  # anything is read. Streaming would need an open file handle, which the
+  # library's no-write-path guard forbids; a larger recording needs a
+  # separately reviewed importer.
+  defp check_raw_bound(size, path) do
+    max = max_raw_bytes()
+
+    if size <= max,
+      do: :ok,
+      else: {:error, {:oversized_raw_source, path, size, max}}
   end
 
   defp raw_digest(body, %{sha256: expected}, path) do
