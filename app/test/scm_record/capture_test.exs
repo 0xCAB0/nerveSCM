@@ -118,6 +118,27 @@ defmodule ScmRecord.CaptureTest do
           "measured" => %{}
         },
         "direction_mapping" => %{"unknown" => "single-channel sniff"},
+        # Strict admission (S02): the export must be mapped onto the raw bytes.
+        "evidence" => %{
+          "schema" => "nerveSCM.evidence-map.v1",
+          "kind" => "serial_bytes",
+          "transform" => %{"tool" => "exunit-test", "version" => "1.0"},
+          "raw_sha256" => :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower),
+          "derived_sha256" =>
+            :crypto.hash(:sha256, File.read!(Path.join(dir, "stream.json")))
+            |> Base.encode16(case: :lower),
+          "container" => %{"header_bytes" => 0, "trailer_bytes" => 0},
+          "spans" => [
+            %{
+              "record_id" => "raw-0",
+              "raw_offset" => 0,
+              "raw_bytes" => byte_size(bytes),
+              "channel" => "single-channel sniff",
+              "time_us" => :null
+            }
+          ],
+          "losses" => []
+        },
         "timebase" => %{"kind" => "unknown", "resolution_us" => nil},
         "loss_indicators" => [],
         "operator_observations" => [

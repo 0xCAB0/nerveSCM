@@ -56,7 +56,8 @@ defmodule ScmRecord.Capture.Manifest do
 
   @doc "Validates a decoded manifest map. Returns `{:ok, map}` or `{:error, reason}`."
   def validate(doc) when is_map(doc) do
-    with :ok <- check_version(doc),
+    with :ok <- check_evidence_class(doc),
+         :ok <- check_version(doc),
          {:ok, capture_id} <- fetch_string(doc, "capture_id"),
          {:ok, scope} <- fetch_string(doc, "scope"),
          {:ok, raw_source} <- fetch_raw_source(doc),
@@ -66,7 +67,8 @@ defmodule ScmRecord.Capture.Manifest do
          {:ok, direction_mapping} <- fetch_optional_map(doc, "direction_mapping"),
          {:ok, timebase} <- fetch_timebase(doc),
          {:ok, loss_indicators} <- fetch_loss_indicators(doc),
-         {:ok, observations} <- fetch_observations(doc) do
+         {:ok, observations} <- fetch_observations(doc),
+         {:ok, evidence} <- fetch_evidence(doc) do
       {:ok,
        %{
          schema_version: @schema_version,
@@ -79,7 +81,8 @@ defmodule ScmRecord.Capture.Manifest do
          direction_mapping: direction_mapping,
          timebase: timebase,
          loss_indicators: loss_indicators,
-         operator_observations: observations
+         operator_observations: observations,
+         evidence: evidence
        }}
     end
   end
@@ -92,6 +95,36 @@ defmodule ScmRecord.Capture.Manifest do
     do: {:error, {:unsupported_manifest_version, v}}
 
   defp check_version(_), do: {:error, :missing_manifest_version}
+
+  # Evidence class (review V1/S02): a serial byte recording is the only
+  # material this manifest describes. A host counter journal declares its own
+  # schema and classification; it is metadata, never a recording, whatever
+  # its file is named.
+  defp check_evidence_class(doc) do
+    classification = Map.get(doc, "classification")
+    schema = Map.get(doc, "schema")
+
+    cond do
+      is_binary(classification) and String.contains?(classification, "not_serial_payload") ->
+        {:error, {:evidence_class_not_admitted, classification}}
+
+      is_binary(schema) and String.starts_with?(schema, "host-diagnostics") ->
+        {:error, {:evidence_class_not_admitted, schema}}
+
+      true ->
+        :ok
+    end
+  end
+
+  # The evidence map (S02) is optional for a manifest to be *valid*, but
+  # `ScmRecord.Capture.import/1` refuses to import without it.
+  defp fetch_evidence(doc) do
+    case denull(Map.get(doc, "evidence")) do
+      nil -> {:ok, nil}
+      map when is_map(map) -> ScmRecord.Capture.Evidence.validate_map(map)
+      other -> {:error, {:invalid_evidence_map, {:map_required, other}}}
+    end
+  end
 
   defp fetch_string(doc, key) do
     case Map.get(doc, key) do
@@ -339,16 +372,25 @@ defmodule ScmRecord.Capture do
     with {:ok, body} <- read_bounded(manifest_path),
          {:ok, doc} <- decode_json(body),
          {:ok, manifest} <- Manifest.validate(doc),
+         :ok <- require_evidence(manifest),
          base_dir = Path.dirname(manifest_path),
          raw_path = Path.expand(manifest.raw_source.path, base_dir),
-         {:ok, hash} <- verify_raw(raw_path, manifest.raw_source),
+         {:ok, raw} <- read_raw(raw_path, manifest.raw_source),
+         {:ok, hash} <- raw_digest(raw, manifest.raw_source, raw_path),
          stream_path = Path.expand(manifest.derived_stream.path, base_dir),
          {:ok, stream} <- Replay.load_stream(stream_path),
          :ok <- check_recorded(stream),
-         :ok <- check_session(stream, manifest.capture_id) do
-      {:ok, %{manifest: manifest, stream: stream, raw_sha256: hash}}
+         :ok <- check_session(stream, manifest.capture_id),
+         {:ok, derived_hash} <- digest_file(stream_path),
+         {:ok, accounting} <-
+           ScmRecord.Capture.Evidence.admit(raw, stream, manifest, derived_hash),
+         {:ok, ^hash} <- verify_raw(raw_path, manifest.raw_source) do
+      {:ok, %{manifest: manifest, stream: stream, raw_sha256: hash, evidence: accounting}}
     end
   end
+
+  defp require_evidence(%{evidence: %{}}), do: :ok
+  defp require_evidence(_manifest), do: {:error, :evidence_map_required}
 
   @doc """
   Lists importable captures in the private capture directory: manifests
@@ -444,19 +486,38 @@ defmodule ScmRecord.Capture do
     e -> {:error, {:invalid_json, Exception.message(e)}}
   end
 
-  # Verify the raw source read-only: size first, then content hash. The
-  # original recording is never modified.
-  defp verify_raw(path, %{sha256: expected, bytes: expected_bytes}) do
+  # The raw source is read read-only after its declared size is confirmed,
+  # and its content hash is checked against the manifest. The original
+  # recording is never modified.
+  defp read_raw(path, %{bytes: expected_bytes}) do
     with {:ok, %{size: size}} <- stat(path),
          :ok <- check_size(size, expected_bytes, path),
          {:ok, body} <- read(path) do
-      hash = :crypto.hash(:sha256, body) |> Base.encode16(case: :lower)
+      {:ok, body}
+    end
+  end
 
-      if hash == expected do
-        {:ok, hash}
-      else
-        {:error, {:raw_hash_mismatch, path, expected: expected, actual: hash}}
-      end
+  defp raw_digest(body, %{sha256: expected}, path) do
+    hash = :crypto.hash(:sha256, body) |> Base.encode16(case: :lower)
+
+    if hash == expected do
+      {:ok, hash}
+    else
+      {:error, {:raw_hash_mismatch, path, expected: expected, actual: hash}}
+    end
+  end
+
+  defp verify_raw(path, spec) do
+    with {:ok, body} <- read_raw(path, spec) do
+      raw_digest(body, spec, path)
+    end
+  end
+
+  # Digest of the export file the stream was loaded from (already bounded by
+  # the replay stream limit when it loaded).
+  defp digest_file(path) do
+    with {:ok, body} <- read(path) do
+      {:ok, Base.encode16(:crypto.hash(:sha256, body), case: :lower)}
     end
   end
 
