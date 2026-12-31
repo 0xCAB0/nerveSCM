@@ -882,6 +882,37 @@ passivity (UART open may assert DTR/RTS); the wiring review remains a G04
 blocking item. Evidence: `docs/verification.md` (2026-12-31, D36) and
 `.private/reports/recorder-20261231/`.
 
+## D37 · Recorder hardening after owner review; first bench attempts (2026-12-31)
+
+Owner static review of `d0636e1` raised two P1 and two P2 findings and a
+cleanup question; all addressed with failing-before regressions, entirely
+offline/disconnected-bench. (1) **Provenance**: hardware recordings default
+to `bench-recording` ("DB9 disconnected from CNC … not machine evidence");
+field provenance requires `--field --plan-ref <approved G04 reference>`,
+recorded in `acquisition.json` — the flag records a claim, it grants no
+machine access. (2) **Storage errors**: every open/write/sync/close/re-read
+is checked; failures preserve durable evidence, mark the manifest
+`closed: false` with a `storage_error` reason and return an error — never a
+successful-finalize report. (3) **Timing semantics**: `time_us` is
+application receive time (OS/UART buffer read), not wire time;
+`resolution_us` is the clock unit; USB/buffering latency is unquantified —
+stated in `acquisition.json` and the manifest's loss indicators.
+(4) **Livebook loopback notebook** (`recorder/bench/loopback.livmd`,
+generated with embedded sources) provides the Pi-side hardware check.
+(5) **Cleanup**: `Transport.UART.close/1` closes the port and stops its
+GenServer (no process leak across sessions); `Transport.Handle` closes the
+port only — the harness owns and stops that GenServer.
+
+Suites: recorder **34 tests** (was 24), app **247** unchanged, locks
+untouched. Physical bench: Pi UTC within +0.035 s ± 0.057 s of the host
+(round-trip measurement); adapter identity re-confirmed (BG00Y1S3);
+**loopback attempt 1 FAILED — plug not fitted**: 14 noise bytes on a
+floating RX arrived before the transmit, session finalized cleanly with 0
+losses (recorder preserved what it saw, no filtering). Diagnostic kept
+under `.private/reports/recorder-20261231/loopback-attempt-1/`. Next
+physical action: fit/verify the TX→RX plug and re-run. G04/G05 not
+advanced; single-channel direction stays `unknown`; D4/D6–D7 unchanged.
+
 ## D1 · Private material location
 
 The README's proposed layout (`.private/originals`, `.private/research`) was

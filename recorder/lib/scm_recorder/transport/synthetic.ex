@@ -10,7 +10,9 @@ defmodule ScmRecorder.Transport.Synthetic do
     * `{:error, reason}` — a read error/disconnection (the session records a
       zero-byte loss and stops);
     * `{:raise, message}` — a simulated transport crash (the session must
-      preserve the partial recording and mark it unfinished).
+      preserve the partial recording and mark it unfinished);
+    * `{:side_effect, fun}` — test hook: runs `fun.()` then reports an idle
+      read (used to inject storage failures mid-session).
 
   When the script is exhausted, reads return `:timeout` so the session ends
   on its duration bound. An optional `:clock` option `{module, advance_us}`
@@ -55,10 +57,21 @@ defmodule ScmRecorder.Transport.Synthetic do
       end)
 
     case event do
-      {:bytes, bytes} when is_binary(bytes) -> {:ok, bytes}
-      :timeout -> :timeout
-      {:error, reason} -> {:error, reason}
-      {:raise, message} -> raise message
+      {:bytes, bytes} when is_binary(bytes) ->
+        {:ok, bytes}
+
+      :timeout ->
+        :timeout
+
+      {:error, reason} ->
+        {:error, reason}
+
+      {:raise, message} ->
+        raise message
+
+      {:side_effect, fun} ->
+        fun.()
+        :timeout
     end
   end
 

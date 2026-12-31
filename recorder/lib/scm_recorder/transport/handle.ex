@@ -32,6 +32,8 @@ defmodule ScmRecorder.Transport.Handle do
 
   @impl true
   def close(handle) do
+    # Close the port only: the GenServer belongs to the bench harness that
+    # opened it, and the harness stops it (D37 cleanup review).
     _ = Circuits.UART.close(handle)
     :ok
   end

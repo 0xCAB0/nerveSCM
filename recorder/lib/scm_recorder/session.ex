@@ -10,6 +10,13 @@ defmodule ScmRecorder.Session do
   a read error records a zero-byte loss and stops; a crash preserves the
   partial recording and marks it `closed: false`.
 
+  **Storage failures are never reported as success (D37).** Every open,
+  write, sync, close and re-read result is checked. A failed storage
+  operation preserves whatever evidence is already durable, marks the
+  manifest `closed: false` with a `storage_error` stop reason when it can
+  still be written, and returns `{:error, {:storage_error, details}}`.
+  A session is `closed: true` only when every storage operation succeeded.
+
   Output directory layout (all files private; never commit):
 
     * `raw.bin`            — exact received bytes, concatenated in order;
@@ -25,6 +32,13 @@ defmodule ScmRecorder.Session do
 
   Bounds stop *further reads*; a received chunk is never truncated. The
   export budget keeps the derived file under the importer's 4 MiB bound.
+
+  **Timing semantics (D37).** `time_us` is an *application receive*
+  timestamp: the monotonic microsecond moment the recorder read bytes from
+  the OS/UART buffer — not the moment they appeared on the wire. USB
+  polling, driver buffering and the read timeout add unquantified latency;
+  `resolution_us` describes the clock unit, not wire-time precision. UTC is
+  kept separately and never mixed into `time_us`.
   """
 
   alias ScmRecorder.{DeviceSelector, Export}
@@ -41,14 +55,17 @@ defmodule ScmRecorder.Session do
     max_records: 10_000,
     export_budget_bytes: 3_800_000,
     read_timeout_ms: 200,
-    scope: "field-recording"
+    scope: "bench-recording",
+    plan_ref: nil
   }
 
   @doc """
   Runs one session. Required config keys: `:transport`, `:clock`,
   `:expected_identity` (with `:serial_number`), `:port_opts`, `:out_dir`,
   `:capture_id`. Optional keys override the defaults listed in the source.
-  Returns `{:ok, summary}` or `{:error, reason}`.
+  The default scope is **bench-recording**; field provenance requires the
+  explicit approved-plan workflow (see `ScmRecorder.CLI`). Returns
+  `{:ok, summary}` or `{:error, reason}`.
   """
   def run(config) when is_map(config) do
     cfg = Map.merge(@defaults, config)
@@ -57,7 +74,7 @@ defmodule ScmRecorder.Session do
       Map.put_new(
         cfg,
         :source_label,
-        "scm-recorder session #{cfg.capture_id} (single channel; direction unknown)"
+        "bench recording #{cfg.capture_id} (DB9 disconnected from CNC; single channel; direction unknown; not machine evidence)"
       )
 
     with :ok <- validate(cfg),
@@ -133,43 +150,65 @@ defmodule ScmRecorder.Session do
     start_utc = DateTime.to_iso8601(cfg.clock.utc_now())
     raw_path = Path.join(cfg.out_dir, "raw.bin")
     log_path = Path.join(cfg.out_dir, "receive-log.jsonl")
-    {:ok, raw_fd} = :file.open(raw_path, [:write, :raw])
-    {:ok, log_fd} = :file.open(log_path, [:write, :raw])
 
-    state = %{
-      records: [],
-      spans: [],
-      losses: [],
-      loss_reasons: [],
-      raw_bytes: 0,
-      data_count: 0,
-      gap_count: 0,
-      loss_count: 0,
-      record_count: 0,
-      est_export: 200,
-      start_utc: start_utc,
-      device: name,
-      adapter: identity
-    }
+    with {:ok, raw_fd} <- open_file(raw_path),
+         {:ok, log_fd} <- open_file(log_path) do
+      state = %{
+        records: [],
+        spans: [],
+        losses: [],
+        loss_reasons: [],
+        raw_bytes: 0,
+        data_count: 0,
+        gap_count: 0,
+        loss_count: 0,
+        record_count: 0,
+        est_export: 200,
+        start_utc: start_utc,
+        device: name,
+        adapter: identity
+      }
 
-    log_event(log_fd, %{
-      "event" => "session_start",
-      "capture_id" => cfg.capture_id,
-      "utc" => start_utc,
-      "device" => name,
-      "tool" => ScmRecorder.tool(),
-      "version" => ScmRecorder.version()
-    })
+      start_entry = %{
+        "event" => "session_start",
+        "capture_id" => cfg.capture_id,
+        "utc" => start_utc,
+        "device" => name,
+        "tool" => ScmRecorder.tool(),
+        "version" => ScmRecorder.version()
+      }
 
-    case cfg.transport.open(name, cfg.port_opts) do
-      {:ok, handle} ->
-        log_event(log_fd, %{"event" => "open", "utc" => now_iso(cfg), "device" => name})
-        {stop_reason, state} = loop(state, handle, cfg, t0, raw_fd, log_fd)
-        _ = cfg.transport.close(handle)
-        finalize(state, cfg, raw_fd, log_fd, raw_path, stop_reason)
+      case log_event(log_fd, start_entry) do
+        :ok ->
+          case cfg.transport.open(name, cfg.port_opts) do
+            {:ok, handle} ->
+              _ = log_event(log_fd, %{"event" => "open", "utc" => now_iso(cfg), "device" => name})
+              {stop_reason, state} = loop(state, handle, cfg, t0, raw_fd, log_fd)
+              _ = cfg.transport.close(handle)
+              finalize(state, cfg, raw_fd, log_fd, raw_path, stop_reason)
+
+            {:error, reason} ->
+              finalize(state, cfg, raw_fd, log_fd, raw_path, "open_error:#{inspect(reason)}")
+          end
+
+        {:error, reason} ->
+          _ = :file.close(raw_fd)
+          _ = :file.close(log_fd)
+          {:error, {:storage_error, [{:log_write, reason}]}}
+      end
+    else
+      {:error, {:storage_error, _details}} = error ->
+        error
 
       {:error, reason} ->
-        finalize(state, cfg, raw_fd, log_fd, raw_path, "open_error:#{inspect(reason)}")
+        {:error, {:storage_error, [{:open, reason}]}}
+    end
+  end
+
+  defp open_file(path) do
+    case :file.open(path, [:write, :raw]) do
+      {:ok, fd} -> {:ok, fd}
+      {:error, reason} -> {:error, {:storage_error, [{:open, {path, reason}}]}}
     end
   end
 
@@ -194,15 +233,17 @@ defmodule ScmRecorder.Session do
           {:ok, bytes} ->
             case append(state, bytes, cfg, t0, raw_fd, log_fd) do
               {:ok, state} -> loop(state, handle, cfg, t0, raw_fd, log_fd)
-              {:error, reason} -> {"write_error:#{inspect(reason)}", state}
+              {:error, reason} -> {"storage_error:#{inspect(reason)}", state}
             end
 
           :timeout ->
             loop(state, handle, cfg, t0, raw_fd, log_fd)
 
           {:error, reason} ->
-            state = discontinuity(state, reason, cfg, t0, log_fd)
-            {"read_error:#{inspect(reason)}", state}
+            case discontinuity(state, reason, cfg, t0, log_fd) do
+              {:ok, state} -> {"read_error:#{inspect(reason)}", state}
+              {:error, log_reason} -> {"storage_error:#{inspect(log_reason)}", state}
+            end
 
           {:crash, message} ->
             {"crash:#{message}", state}
@@ -220,34 +261,31 @@ defmodule ScmRecorder.Session do
     elapsed = cfg.clock.monotonic_us() - t0
     utc = now_iso(cfg)
 
-    case :file.write(raw_fd, bytes) do
-      :ok ->
-        offset = state.raw_bytes
-        chunks = split_chunks(bytes)
-        {records, spans, next_data} = build_records(chunks, offset, elapsed, state.data_count)
-
-        log_event(log_fd, %{
-          "event" => "chunk",
-          "utc" => utc,
-          "mono_us" => elapsed,
-          "raw_offset" => offset,
-          "bytes" => byte_size(bytes),
-          "records" => length(chunks)
-        })
-
-        {:ok,
-         %{
-           state
-           | raw_bytes: offset + byte_size(bytes),
-             records: state.records ++ records,
-             spans: state.spans ++ spans,
-             data_count: next_data,
-             record_count: state.record_count + length(chunks),
-             est_export: state.est_export + length(chunks) * 280 + 3 * byte_size(bytes)
-         }}
-
-      {:error, reason} ->
-        {:error, reason}
+    with :ok <- :file.write(raw_fd, bytes),
+         offset = state.raw_bytes,
+         chunks = split_chunks(bytes),
+         {records, spans, next_data} = build_records(chunks, offset, elapsed, state.data_count),
+         :ok <-
+           log_event(log_fd, %{
+             "event" => "chunk",
+             "utc" => utc,
+             "mono_us" => elapsed,
+             "raw_offset" => offset,
+             "bytes" => byte_size(bytes),
+             "records" => length(chunks)
+           }) do
+      {:ok,
+       %{
+         state
+         | raw_bytes: offset + byte_size(bytes),
+           records: state.records ++ records,
+           spans: state.spans ++ spans,
+           data_count: next_data,
+           record_count: state.record_count + length(chunks),
+           est_export: state.est_export + length(chunks) * 280 + 3 * byte_size(bytes)
+       }}
+    else
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -274,7 +312,7 @@ defmodule ScmRecorder.Session do
     loss = %{id: loss_id, raw_offset: state.raw_bytes, raw_bytes: 0, uncertain_after_bytes: 0}
     gap = %{source_id: gap_id, payload: <<>>, time_us: elapsed, gap: true, loss_ref: loss_id}
 
-    log_event(log_fd, %{
+    entry = %{
       "event" => "discontinuity",
       "utc" => now_iso(cfg),
       "mono_us" => elapsed,
@@ -282,104 +320,204 @@ defmodule ScmRecorder.Session do
       "reason" => inspect(reason),
       "loss_id" => loss_id,
       "note" => "zero-byte loss: discontinuity of unknown quantity; no byte count invented"
-    })
-
-    %{
-      state
-      | records: state.records ++ [gap],
-        losses: state.losses ++ [loss],
-        loss_reasons: state.loss_reasons ++ [reason],
-        loss_count: state.loss_count + 1,
-        gap_count: state.gap_count + 1,
-        record_count: state.record_count + 1,
-        est_export: state.est_export + 320
     }
+
+    case log_event(log_fd, entry) do
+      :ok ->
+        {:ok,
+         %{
+           state
+           | records: state.records ++ [gap],
+             losses: state.losses ++ [loss],
+             loss_reasons: state.loss_reasons ++ [reason],
+             loss_count: state.loss_count + 1,
+             gap_count: state.gap_count + 1,
+             record_count: state.record_count + 1,
+             est_export: state.est_export + 320
+         }}
+
+      {:error, log_reason} ->
+        {:error, log_reason}
+    end
   end
 
   defp finalize(state, cfg, raw_fd, log_fd, raw_path, stop_reason) do
-    closed = not String.starts_with?(stop_reason, ["crash", "open_error", "write_error"])
+    base_closed = not String.starts_with?(stop_reason, ["crash", "open_error", "storage_error"])
     stop_utc = now_iso(cfg)
 
-    log_event(log_fd, %{
-      "event" => "stop",
-      "utc" => stop_utc,
-      "stop_reason" => stop_reason,
-      "closed" => closed,
-      "raw_bytes" => state.raw_bytes,
-      "records" => state.record_count
-    })
+    log_result =
+      log_event(log_fd, %{
+        "event" => "stop",
+        "utc" => stop_utc,
+        "stop_reason" => stop_reason,
+        "raw_bytes" => state.raw_bytes,
+        "records" => state.record_count
+      })
 
-    _ = :file.sync(raw_fd)
-    _ = :file.close(raw_fd)
-    _ = :file.sync(log_fd)
-    _ = :file.close(log_fd)
+    sync_close_errors =
+      [
+        {:raw_sync, :file.sync(raw_fd)},
+        {:raw_close, :file.close(raw_fd)},
+        {:log_sync, :file.sync(log_fd)},
+        {:log_close, :file.close(log_fd)}
+      ]
+      |> Enum.flat_map(fn
+        {_step, :ok} -> []
+        {step, {:error, reason}} -> [{step, reason}]
+      end)
 
-    raw = File.read!(raw_path)
+    storage_errors =
+      case log_result do
+        :ok -> sync_close_errors
+        {:error, reason} -> [{:log_write, reason} | sync_close_errors]
+      end
 
-    if byte_size(raw) != state.raw_bytes do
-      {:error, {:raw_size_mismatch, expected: state.raw_bytes, actual: byte_size(raw)}}
-    else
-      raw_sha = Export.sha256(raw)
+    case File.read(raw_path) do
+      {:error, reason} ->
+        storage_error_exit(cfg, state, nil, nil, stop_reason, [
+          {:raw_read, reason} | storage_errors
+        ])
 
-      meta = %{
-        capture_id: cfg.capture_id,
-        scope: cfg.scope,
-        source_label: cfg.source_label,
-        raw_sha256: raw_sha,
-        line_settings: Export.line_settings(cfg.port_opts, state.start_utc),
-        loss_indicators:
-          [
-            "single channel: direction unknown",
-            "zero-byte losses mark discontinuities of unknown quantity"
-          ] ++ Enum.map(state.loss_reasons, &"read_error:#{inspect(&1)}"),
-        closed: closed,
-        stop_reason: stop_reason,
-        start_utc: state.start_utc,
-        stop_utc: stop_utc
-      }
-
-      {export, manifest} = Export.build(state, meta)
-
-      if byte_size(export) > @import_export_bound do
-        write_acquisition(
-          cfg,
-          state,
-          raw_sha,
-          nil,
-          stop_reason,
-          closed,
-          "export_exceeds_import_bound"
-        )
-
-        {:error, :export_exceeds_import_bound}
-      else
-        export_path = Path.join(cfg.out_dir, "export.json")
-        File.write!(export_path, export)
-        export_sha = Export.sha256(File.read!(export_path))
-        derived_sha = get_in(manifest, ["evidence", "derived_sha256"])
-
-        if export_sha != derived_sha do
-          {:error, {:export_digest_mismatch, expected: derived_sha, actual: export_sha}}
+      {:ok, raw} ->
+        if byte_size(raw) != state.raw_bytes do
+          storage_error_exit(
+            cfg,
+            state,
+            nil,
+            nil,
+            stop_reason,
+            [{:raw_size_mismatch, {state.raw_bytes, byte_size(raw)}} | storage_errors]
+          )
         else
-          File.write!(Path.join(cfg.out_dir, "capture.manifest.json"), Export.encode(manifest))
-          write_acquisition(cfg, state, raw_sha, export_sha, stop_reason, closed, "ok")
-
-          {:ok,
-           %{
-             capture_id: cfg.capture_id,
-             dir: cfg.out_dir,
-             closed: closed,
-             stop_reason: stop_reason,
-             raw_bytes: state.raw_bytes,
-             raw_sha256: raw_sha,
-             export_sha256: export_sha,
-             records: state.data_count,
-             gaps: state.gap_count,
-             losses: state.loss_count
-           }}
+          raw_sha = Export.sha256(raw)
+          finalize_writes(state, cfg, raw_sha, stop_reason, base_closed, storage_errors, stop_utc)
         end
+    end
+  end
+
+  defp finalize_writes(state, cfg, raw_sha, stop_reason, base_closed, storage_errors, stop_utc) do
+    meta = %{
+      capture_id: cfg.capture_id,
+      scope: cfg.scope,
+      source_label: cfg.source_label,
+      raw_sha256: raw_sha,
+      line_settings: Export.line_settings(cfg.port_opts, state.start_utc),
+      loss_indicators:
+        [
+          "single channel: direction unknown",
+          "zero-byte losses mark discontinuities of unknown quantity",
+          "time_us is application receive time, not wire time (see acquisition.json)"
+        ] ++ Enum.map(state.loss_reasons, &"read_error:#{inspect(&1)}"),
+      closed: base_closed and storage_errors == [],
+      stop_reason: stop_reason,
+      start_utc: state.start_utc,
+      stop_utc: stop_utc
+    }
+
+    {export, manifest} = Export.build(state, meta)
+
+    if byte_size(export) > @import_export_bound do
+      write_acquisition(
+        cfg,
+        state,
+        raw_sha,
+        nil,
+        stop_reason,
+        false,
+        "export_exceeds_import_bound"
+      )
+
+      {:error, :export_exceeds_import_bound}
+    else
+      export_path = Path.join(cfg.out_dir, "export.json")
+
+      with :ok <- File.write(export_path, export),
+           {:ok, reread} <- File.read(export_path),
+           export_sha = Export.sha256(reread),
+           derived_sha = get_in(manifest, ["evidence", "derived_sha256"]),
+           :ok <- check_digest(export_sha, derived_sha),
+           manifest = put_storage_status(manifest, storage_errors, stop_reason),
+           :ok <-
+             File.write(Path.join(cfg.out_dir, "capture.manifest.json"), Export.encode(manifest)),
+           acquisition_closed = base_closed and storage_errors == [],
+           :ok <-
+             write_acquisition(
+               cfg,
+               state,
+               raw_sha,
+               export_sha,
+               stop_reason,
+               acquisition_closed,
+               if(storage_errors == [], do: "ok", else: "storage_error")
+             ) do
+        summary = %{
+          capture_id: cfg.capture_id,
+          dir: cfg.out_dir,
+          closed: acquisition_closed,
+          stop_reason: stop_reason,
+          raw_bytes: state.raw_bytes,
+          raw_sha256: raw_sha,
+          export_sha256: export_sha,
+          records: state.data_count,
+          gaps: state.gap_count,
+          losses: state.loss_count
+        }
+
+        if storage_errors == [] do
+          {:ok, summary}
+        else
+          {:error, {:storage_error, storage_errors, summary}}
+        end
+      else
+        {:error, reason} ->
+          storage_error_exit(cfg, state, raw_sha, nil, stop_reason, [
+            {:write, reason} | storage_errors
+          ])
+
+        {:digest_mismatch, expected, actual} ->
+          storage_error_exit(
+            cfg,
+            state,
+            raw_sha,
+            nil,
+            stop_reason,
+            [{:export_digest, {expected, actual}} | storage_errors]
+          )
       end
     end
+  end
+
+  defp check_digest(actual, expected) when actual == expected, do: :ok
+  defp check_digest(actual, expected), do: {:digest_mismatch, expected, actual}
+
+  defp put_storage_status(manifest, [], _stop_reason), do: manifest
+
+  defp put_storage_status(manifest, errors, stop_reason) do
+    manifest
+    |> Map.put("closed", false)
+    |> Map.put("stop_reason", stop_reason <> ";storage_error:" <> inspect(errors))
+  end
+
+  # Best-effort preservation of incomplete evidence: try to leave a manifest
+  # marked closed:false and an acquisition record, then report the failure.
+  defp storage_error_exit(cfg, state, raw_sha, export_sha, stop_reason, errors) do
+    meta = %{
+      capture_id: cfg.capture_id,
+      scope: cfg.scope,
+      source_label: cfg.source_label,
+      raw_sha256: raw_sha || :null,
+      line_settings: Export.line_settings(cfg.port_opts, state.start_utc),
+      loss_indicators: ["incomplete: storage_error"],
+      closed: false,
+      stop_reason: stop_reason <> ";storage_error:" <> inspect(errors),
+      start_utc: state.start_utc,
+      stop_utc: now_iso(cfg)
+    }
+
+    {_export, manifest} = Export.build(state, meta)
+    _ = File.write(Path.join(cfg.out_dir, "capture.manifest.json"), Export.encode(manifest))
+    _ = write_acquisition(cfg, state, raw_sha, export_sha, stop_reason, false, "storage_error")
+    {:error, {:storage_error, errors}}
   end
 
   defp write_acquisition(cfg, state, raw_sha, export_sha, stop_reason, closed, status) do
@@ -391,6 +529,7 @@ defmodule ScmRecorder.Session do
       "status" => status,
       "capture_id" => cfg.capture_id,
       "scope" => cfg.scope,
+      "approved_plan_ref" => json_value(cfg.plan_ref),
       "closed" => closed,
       "stop_reason" => stop_reason,
       "device_name" => state.device,
@@ -417,8 +556,12 @@ defmodule ScmRecorder.Session do
       "timebase" => %{
         "kind" => "monotonic",
         "resolution_us" => 1,
-        "note" =>
-          "time_us is elapsed microseconds from session start; UTC is kept separately in receive-log.jsonl"
+        "semantics" =>
+          "application receive timestamps: time_us is when the recorder read bytes from the OS/UART buffer, not when they appeared on the wire; USB polling, driver buffering and read-timeout granularity add unquantified latency",
+        "resolution_note" =>
+          "resolution_us is the monotonic clock unit (1 us), not wire-time precision; effective receive granularity is bounded by read_timeout_ms and USB transfer latency",
+        "read_timeout_ms" => cfg.read_timeout_ms,
+        "note" => "UTC is kept separately in receive-log.jsonl and never mixed into time_us"
       },
       "transport_module" => Atom.to_string(cfg.transport),
       "clock_module" => Atom.to_string(cfg.clock),
@@ -426,11 +569,11 @@ defmodule ScmRecorder.Session do
       "otp_release" => List.to_string(:erlang.system_info(:otp_release)),
       "node" => Atom.to_string(node()),
       "session_start_utc" => state.start_utc,
-      "raw_sha256" => raw_sha,
-      "export_sha256" => export_sha
+      "raw_sha256" => json_value(raw_sha),
+      "export_sha256" => json_value(export_sha)
     }
 
-    File.write!(Path.join(cfg.out_dir, "acquisition.json"), Export.encode(doc))
+    File.write(Path.join(cfg.out_dir, "acquisition.json"), Export.encode(doc))
   end
 
   defp parity_text(nil), do: :null

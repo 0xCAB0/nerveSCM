@@ -33,7 +33,9 @@ expected_identity = %{
 {:ok, name} = ScmRecorder.DeviceSelector.select(Circuits.UART.enumerate(), expected_identity)
 
 ramp = for i <- 0..255, into: <<>>, do: <<i>>
+# Deterministic 548-byte synthetic payload: 2 x 256-byte ramp + 36-byte label.
 payload = :binary.copy(ramp, 2) <> "nerveSCM bench loopback (synthetic)\n"
+548 = byte_size(payload)
 
 {:ok, pid} = Circuits.UART.start_link()
 
@@ -71,6 +73,8 @@ config = %{
 
 {:ok, summary} = ScmRecorder.Session.run(config)
 :ok = Task.await(transmitter)
+# The harness owns the GenServer: close happened inside the session; stop it here.
+GenServer.stop(pid)
 
 raw = File.read!(Path.join(out, "raw.bin"))
 

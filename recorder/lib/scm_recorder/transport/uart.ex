@@ -46,7 +46,16 @@ defmodule ScmRecorder.Transport.UART do
 
   @impl true
   def close(pid) do
+    # Close the port AND stop the GenServer started by open/2, so repeated
+    # sessions do not leak processes (D37). Tolerant of an already-dead pid.
     _ = Circuits.UART.close(pid)
+
+    try do
+      GenServer.stop(pid)
+    catch
+      :exit, _ -> :ok
+    end
+
     :ok
   end
 end

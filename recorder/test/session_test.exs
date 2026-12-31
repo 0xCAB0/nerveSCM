@@ -221,4 +221,69 @@ defmodule ScmRecorder.SessionTest do
     assert File.read!(Path.join(dir, "capture.manifest.json")) ==
              File.read!(Path.join(dir2, "capture.manifest.json"))
   end
+
+  # --- D37 regressions: provenance and storage-error handling ---------------
+
+  test "the default session provenance is bench-only", %{dir: dir} do
+    config =
+      TestHelper.base_config(dir, [{:bytes, "a"}], %{max_duration_ms: 3})
+      |> Map.drop([:scope, :source_label])
+
+    assert {:ok, _summary} = Session.run(config)
+    manifest = TestHelper.read_json(dir, "capture.manifest.json")
+    assert manifest["scope"] == "bench-recording"
+
+    export = TestHelper.read_json(dir, "export.json")
+    assert hd(export["records"])["source"] =~ "DB9 disconnected from CNC"
+  end
+
+  test "an approved plan reference is recorded in acquisition provenance", %{dir: dir} do
+    config =
+      TestHelper.base_config(dir, [{:bytes, "a"}], %{
+        max_duration_ms: 3,
+        scope: "field-recording",
+        plan_ref: "G04-test-ref"
+      })
+
+    assert {:ok, _summary} = Session.run(config)
+    acquisition = TestHelper.read_json(dir, "acquisition.json")
+    assert acquisition["approved_plan_ref"] == "G04-test-ref"
+    assert acquisition["timebase"]["semantics"] =~ "application receive"
+    assert acquisition["timebase"]["semantics"] =~ "not when they appeared on the wire"
+  end
+
+  test "an unwritable output directory is a storage error, never a success", %{dir: dir} do
+    File.mkdir_p!(dir)
+    File.chmod!(dir, 0o500)
+
+    on_exit(fn ->
+      File.chmod(dir, 0o700)
+      File.rm_rf(dir)
+    end)
+
+    assert {:error, {:storage_error, details}} =
+             Session.run(TestHelper.base_config(dir, [{:bytes, "a"}], %{max_duration_ms: 3}))
+
+    assert [{:open, {_path, :eacces}}] = details
+  end
+
+  test "a failed export write preserves evidence and reports a storage error", %{dir: dir} do
+    # Mid-session, make export.json unwritable (a directory in its place).
+    sabotage = fn -> File.mkdir_p!(Path.join(dir, "export.json")) end
+    events = [{:bytes, "AB"}, {:side_effect, sabotage}]
+
+    assert {:error, {:storage_error, details}} =
+             Session.run(TestHelper.base_config(dir, events, %{max_duration_ms: 5}))
+
+    assert Enum.any?(details, &match?({:write, _}, &1))
+    # The raw evidence is preserved exactly.
+    assert File.read!(Path.join(dir, "raw.bin")) == "AB"
+    # The manifest exists but is marked unfinished — never a closed capture.
+    manifest = TestHelper.read_json(dir, "capture.manifest.json")
+    assert manifest["closed"] == false
+    assert manifest["stop_reason"] =~ "storage_error"
+    acquisition = TestHelper.read_json(dir, "acquisition.json")
+    assert acquisition["closed"] == false
+    assert acquisition["status"] == "storage_error"
+  end
 end
