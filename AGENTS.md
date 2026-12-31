@@ -74,7 +74,9 @@ material as the technical reference, never as software to execute.
   the receive-only recorder and bench scripts may open the USB adapter
   **with the DB9 disconnected from the CNC**; machine connection of any
   kind still requires the approved G04 observation plan. The recorder has
-  no transmit API; the bench transmitter is separate and bench-only.
+  no transmit API; the bench transmitter is separate, bench-only, and
+  gated by a fresh single-use typed confirmation after a physical
+  checklist (D38) — it must never run toward machine wiring.
 - Do not execute legacy binaries, load the Windows driver, start
   CNC-related network services, or bypass safety mechanisms.
 - Do not commit the owner's documents, raw captures, configuration, or

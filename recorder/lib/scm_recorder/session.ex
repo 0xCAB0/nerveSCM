@@ -183,9 +183,17 @@ defmodule ScmRecorder.Session do
           case cfg.transport.open(name, cfg.port_opts) do
             {:ok, handle} ->
               _ = log_event(log_fd, %{"event" => "open", "utc" => now_iso(cfg), "device" => name})
-              {stop_reason, state} = loop(state, handle, cfg, t0, raw_fd, log_fd)
-              _ = cfg.transport.close(handle)
-              finalize(state, cfg, raw_fd, log_fd, raw_path, stop_reason)
+
+              case notify_ready(cfg) do
+                :ok ->
+                  {stop_reason, state} = loop(state, handle, cfg, t0, raw_fd, log_fd)
+                  _ = cfg.transport.close(handle)
+                  finalize(state, cfg, raw_fd, log_fd, raw_path, stop_reason)
+
+                {:error, message} ->
+                  _ = cfg.transport.close(handle)
+                  finalize(state, cfg, raw_fd, log_fd, raw_path, "crash:on_ready:#{message}")
+              end
 
             {:error, reason} ->
               finalize(state, cfg, raw_fd, log_fd, raw_path, "open_error:#{inspect(reason)}")
@@ -256,6 +264,18 @@ defmodule ScmRecorder.Session do
   rescue
     e -> {:crash, Exception.message(e)}
   end
+
+  # Optional readiness hook (D38): called once after the transport is open
+  # and before the first read, so a bench transmitter can wait for the
+  # recorder to be ready instead of starting on a fixed delay.
+  defp notify_ready(%{on_ready: fun}) when is_function(fun, 0) do
+    fun.()
+    :ok
+  rescue
+    e -> {:error, Exception.message(e)}
+  end
+
+  defp notify_ready(_cfg), do: :ok
 
   defp append(state, bytes, cfg, t0, raw_fd, log_fd) do
     elapsed = cfg.clock.monotonic_us() - t0

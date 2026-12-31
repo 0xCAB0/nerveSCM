@@ -57,7 +57,7 @@ machine provenance: synthetic bench sessions carry an explicit synthetic
 
 ```bash
 mix deps.get                     # respects mix.lock; never update silently
-mix test                         # 34 synthetic tests, no device involved
+mix test                         # 43 synthetic tests, no device involved
 mix compile --warnings-as-errors
 
 # Hardware-free demo (synthetic transport, includes a simulated disconnect):
@@ -72,7 +72,9 @@ mix record --out DIR --field --plan-ref <approved-plan-ref>
 # Separate test transmitter (BENCH ONLY, never toward the machine):
 mix run bench/transmitter.exs -- --serial BG00Y1S3
 
-# Single-adapter loopback check (DB9 TX->RX jumper, NOT the CNC):
+# Single-adapter loopback check (DB9 TX->RX jumper, NOT the CNC).
+# Hardware-free by default: requires a fresh typed confirmation token
+# after the physical checklist; the transmitter waits for recorder readiness.
 mix run bench/loopback.exs -- --out /tmp/opencode/loopback-check
 ```
 
@@ -89,13 +91,25 @@ The modules are plain Elixir over `circuits_uart` (present in the Nerves
 Livebook firmware) and OTP `:json`; they compile and run inside the
 Livebook IEx shell. **`bench/loopback.livmd`** is a self-contained Livebook
 notebook (recorder sources embedded; regenerate with
-`elixir bench/make_loopback_notebook.exs`): import it into the Pi's
-Livebook UI and run the cells for the full hardware loopback check —
-identity by serial, separate transmitter, 548-byte payload, exact byte
-comparison, SHA-256, zero discontinuities. Attempt 1 (2026-12-31, remote
-SSH) found the **loopback plug not fitted** (floating-RX noise); fit and
-verify the TX→RX plug (pins 2–3) before re-running. See
-`../docs/verification.md` (D36/D37 entries).
+`elixir bench/make_loopback_notebook.exs`). **Opening it never arms the
+transmitter (D38):** early cells are hardware-free; a fresh single-use
+token is generated only after the physical checklist (DB9 disconnected
+from CNC *and* XP, verified TX→RX plug pins 2–3, labelled adapter); the
+hardware cell requires the typed token and consumes it. The transmitter
+waits for the recorder's readiness signal — never a timer — and every
+exit aborts pending writes and releases the port. Pass criteria are
+shared with `bench/loopback.exs` via `BenchCheck.evaluate/1`: transmitter
+completed, closed `duration_limit` session, 548 byte-exact bytes,
+independently computed SHA-256 match, zero gaps/losses.
+
+**Incident record (D38):** the 2026-12-31 "attempt 1" was *not* a
+disconnected loopback — the NUM was powered and W35A1 attached; a 548-byte
+write was attempted toward the controller (delivery unknown). The earlier
+"plug not fitted" diagnosis is withdrawn; see
+`.private/reports/recorder-20261231/incident-note-20261231.md` and the
+D38 entries in `../docs/`. Technician review of that transmission is
+required before production use. See `../docs/verification.md`
+(D36/D37/D38 entries).
 
 ## Tests
 

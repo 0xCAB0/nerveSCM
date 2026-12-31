@@ -24,6 +24,6 @@ defmodule ScmRecorder.MixProject do
     [{:circuits_uart, "~> 1.7"}]
   end
 
-  defp elixirc_paths(:test), do: ["lib", "test/support"]
+  defp elixirc_paths(:test), do: ["lib", "test/support", "bench"]
   defp elixirc_paths(_), do: ["lib"]
 end

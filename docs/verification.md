@@ -988,6 +988,13 @@ disconnected from the CNC and the XP PC throughout.
 * **Hardware loopback attempt 1** (items 3–5): executed remotely over SSH
   with the updated recorder (115200 8O1, 548-byte synthetic payload,
   transmitter separate). Result: **FAIL — loopback plug not fitted.**
+  *[SUPERSEDED by D38: the setup description was wrong. The owner reports
+  the NUM was powered, W35A1 was attached to the Waveshare and the XP
+  serial port was disconnected; the 548-byte write went toward the
+  controller. The "floating RX / plug not fitted" diagnosis is withdrawn.
+  The timing facts below stand; the source of the 14 bytes is
+  unidentified. See the D38 entry and
+  `.private/reports/recorder-20261231/incident-note-20261231.md`.]*
   Received 14 bytes of a repeating noise pattern
   (`00 00 10 05 01 10 05 01 …`), first chunk at 15.5 ms — *before* the
   150 ms transmit — at irregular intervals: a floating RX line, not the
@@ -1009,3 +1016,74 @@ disconnected from the CNC and the XP PC throughout.
   evidence of CNC settings (D23 tiers unchanged). Single-channel data
   keeps direction `unknown`; no pairing implied.
 * G04/G05 not advanced; Sprint 3B still blocked. D4/D6–D7 unchanged.
+
+## 2026-12-31 · D38: attempt-1 record corrected, bench safeguards, offline searches
+
+**Offline only** (no SSH, no serial, no transmission this session).
+Supersedes the D37 loopback diagnosis; the original entries are marked,
+not erased.
+
+### Corrected circumstances (owner report)
+
+During attempt 1 the NUM was powered, W35A1 was attached to the Waveshare
+and the XP serial port was disconnected; the harness attempted a 548-byte
+write toward the controller. Delivery/interpretation unknown; no
+unexpected movement observed; successful calibration after XP restore.
+Incident note with hash-preserved evidence and byte-level analysis:
+`.private/reports/recorder-20261231/incident-note-20261231.md`. Originals
+unchanged (SHA256SUMS written; working copy verified). The 14 bytes stay
+source-unidentified; chunk 1 (+15.5 ms) preceded the *programmed* +150 ms
+write; the actual write timestamp was unrecorded (harness gap, now fixed).
+The incident is excluded from traffic analysis, loopback qualification,
+pairing and G05. Technician review of the unintended transmission is a
+blocking physical action before production use.
+
+### Safeguards implemented (regressions first)
+
+* Hardware-free default: `bench/loopback.exs`, `bench/transmitter.exs`
+  and the regenerated `bench/loopback.livmd` require a **fresh single-use
+  typed confirmation** after a physical checklist; opening/evaluating the
+  notebook never arms the transmitter; non-interactive EOF aborts.
+* `Session` gained an optional `on_ready` hook (after open, before first
+  read); `bench/harness.ex` (outside `lib/`) starts the transmitter task
+  only on that signal — never a timer — and aborts it on any session
+  failure; `try/after` closes the port and stops the GenServer on every
+  exit; a failed open never starts a transmitter.
+* Shared pass criteria `ScmRecorder.BenchCheck.evaluate/1` (pure, in
+  `lib/`, no transport): transmitter completed; session closed with
+  `duration_limit`; 548 byte-exact bytes; **independently recomputed**
+  SHA-256 match; zero gaps/losses. Host import stays a separate check.
+* 9 new fake-transport regressions: unarmed run (zero opens/writes),
+  stale confirmation, setup failure (process stopped, no write), failed
+  session open aborts the pending transmitter, clean success,
+  exact-bytes-then-crash = FAIL, gap = FAIL, hash mismatch = FAIL,
+  readiness signal timing.
+
+### Executed results
+
+* `recorder/`: format check, warning-free compile, `mix test` —
+  **43 tests, 0 failures** (34 + 9).
+* `app/`: `mix regression` — **247 tests, 0 failures**; app sources,
+  dependencies and locks untouched.
+* `python3 -B tools/test_calibration.py -b` — **33 tests, OK**.
+* Lockfile diffs vs `4ec507a`: `app/mix.lock`, `flake.lock`,
+  `recorder/mix.lock` all unchanged.
+
+### Offline searches (report: .private/reports/d38-20261231/evidence-searches.md)
+
+* **W35A1**: absent from the corpus text and from every PDF text layer
+  (SCM ×3, NUM ×18, Photo-atlas). NUM "W35" hits are %W35.x PLC words.
+  Leads for photography: sheet 64/P36 (PC↔CNC crossover), sheet 1 index,
+  sheets 63/89, and the W30SQx cable-schedule family (sheets 92–93) — the
+  W35A1 schedule sheet is not yet in the corpus. No cabinet opening needed.
+* **Existing traces (F01 local)**: negative — Portmon attach failed (Y16),
+  no raw capture or successful PortSniffer test; XP extractions excluded
+  serial tooling. The service contact/archive custodian must be asked.
+
+### Gates
+
+G02 package prepared (`.private/reports/d38-20261231/g02-review-package.md`)
+with the tested commit, results, limits and an owner-decision slot —
+**open until recorded**. G01 proposal drafted (programme number, segment
+181 candidate, independent-verification questions) — open. G04/G05 not
+advanced; Sprint 3B blocked; D4/D6–D7 unchanged.

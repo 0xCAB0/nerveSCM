@@ -1,92 +1,77 @@
 # BENCH LOOPBACK CHECK — SEPARATE FROM THE RECORDER.
 #
-# !!! BENCH ONLY !!!  DB9 loopback plug (TX->RX, pins 2-3) on the
-# Waveshare adapter; the DB9 must NOT be connected to the CNC or the XP
-# PC. Machine access requires the approved G04 observation plan.
+# !!! BENCH ONLY !!!  Requires ALL of the following, physically verified
+# by a person BEFORE arming:
+#   1. the DB9 is DISCONNECTED from the CNC and from the XP operator PC;
+#   2. a verified RS232 loopback plug (TX->RX, DB9 pins 2-3) is fitted;
+#   3. the adapter is the labelled test adapter (Waveshare, FTDI BG00Y1S3).
+# A software confirmation cannot verify wiring. Machine access requires
+# the approved G04 observation plan; this script grants nothing.
 #
-# One adapter, one UART: this harness owns the port. The separate
-# transmitter task writes a deterministic synthetic pattern through the
-# harness handle while the recorder (Transport.Handle, receive-only)
-# reads it back through the loopback plug. The recorder itself never
-# writes. Afterwards the received raw bytes are compared with the
-# transmitted pattern.
+# Default behaviour is hardware-free: without a fresh, correctly typed
+# confirmation token the script exits without opening any port. The
+# transmitter waits for the recorder's readiness signal (never a timer),
+# and every exit path aborts pending writes and releases the port.
 #
 # Usage (from recorder/, in the development shell):
-#   mix run bench/loopback.exs -- --out /tmp/opencode/loopback-check --serial BG00Y1S3
+#   mix run bench/loopback.exs -- --out /tmp/opencode/loopback-check
+
+Code.require_file(Path.join(__DIR__, "harness.ex"))
 
 {opts, _rest, _invalid} =
-  OptionParser.parse(System.argv(),
-    strict: [serial: :string, speed: :integer, out: :string]
-  )
+  OptionParser.parse(System.argv(), strict: [serial: :string, speed: :integer, out: :string])
 
+out = Keyword.get(opts, :out) || raise "--out DIR is required"
 serial = Keyword.get(opts, :serial, "BG00Y1S3")
 speed = Keyword.get(opts, :speed, 115_200)
-out = Keyword.get(opts, :out) || raise "--out DIR is required"
 
-expected_identity = %{
-  serial_number: serial,
-  manufacturer: "FTDI",
-  vendor_id: 1027,
-  product_id: 24577
-}
+token = ScmRecorder.BenchCheck.new_token()
 
-{:ok, name} = ScmRecorder.DeviceSelector.select(Circuits.UART.enumerate(), expected_identity)
+IO.puts("""
+BENCH LOOPBACK — PHYSICAL CHECKLIST (verify before typing the token):
+  [ ] DB9 disconnected from the CNC and the XP PC
+  [ ] Verified loopback plug fitted: TX->RX, DB9 pins 2-3
+  [ ] Labelled test adapter (Waveshare FTDI, serial #{serial})
 
-ramp = for i <- 0..255, into: <<>>, do: <<i>>
-# Deterministic 548-byte synthetic payload: 2 x 256-byte ramp + 36-byte label.
-payload = :binary.copy(ramp, 2) <> "nerveSCM bench loopback (synthetic)\n"
-548 = byte_size(payload)
+Fresh confirmation token: #{token}
+""")
 
-{:ok, pid} = Circuits.UART.start_link()
+entered =
+  case IO.gets("Type the token to arm the bench transmitter (anything else aborts): ") do
+    :eof -> ""
+    line -> line |> to_string() |> String.trim()
+  end
 
-:ok =
-  Circuits.UART.open(pid, name,
-    speed: speed,
-    data_bits: 8,
-    parity: :odd,
-    stop_bits: 1,
-    active: false
-  )
+case ScmRecorder.BenchHarness.run(
+       uart: Circuits.UART,
+       transport: ScmRecorder.Transport.Handle,
+       token: token,
+       entered: entered,
+       serial: serial,
+       speed: speed,
+       out_dir: out,
+       duration_ms: 2000
+     ) do
+  {:ok, %{verdict: :pass} = result} ->
+    {:ok, summary} = result.session
+    IO.puts("PASS: transmitter completed; session closed (#{summary.stop_reason});")
+    IO.puts("      548 byte-exact bytes; independent SHA-256 match; 0 gaps/losses.")
+    IO.puts("raw sha256: #{summary.raw_sha256}")
+    IO.puts("capture:    #{out}")
+    IO.puts("Next: copy the capture to the host capture root and admit it separately.")
 
-transmitter =
-  Task.async(fn ->
-    Process.sleep(150)
-    :ok = Circuits.UART.write(pid, payload)
-    Process.sleep(400)
-    :ok
-  end)
+  {:ok, %{verdict: :fail} = result} ->
+    IO.puts("FAIL — failed checks:")
 
-stamp = Calendar.strftime(DateTime.utc_now(), "%Y%m%dT%H%M%SZ")
+    for {name, ok} <- result.checks, not ok do
+      IO.puts("  - #{name}")
+    end
 
-config = %{
-  transport: ScmRecorder.Transport.Handle,
-  clock: ScmRecorder.Clock.System,
-  expected_identity: expected_identity,
-  port_opts: [handle: pid, speed: speed, data_bits: 8, parity: :odd, stop_bits: 1],
-  out_dir: out,
-  capture_id: "bench-loopback-#{stamp}",
-  scope: "synthetic-bench-loopback",
-  source_label: "bench loopback (synthetic; not machine evidence)",
-  max_duration_ms: 2000,
-  read_timeout_ms: 100
-}
+    IO.puts("transmitter: #{inspect(result.transmitter)}")
+    IO.puts("session:     #{inspect(result.session)}")
+    exit({:shutdown, 1})
 
-{:ok, summary} = ScmRecorder.Session.run(config)
-:ok = Task.await(transmitter)
-# The harness owns the GenServer: close happened inside the session; stop it here.
-GenServer.stop(pid)
-
-raw = File.read!(Path.join(out, "raw.bin"))
-
-IO.puts("capture: #{summary.capture_id}")
-IO.puts("raw bytes: #{summary.raw_bytes}, stop: #{summary.stop_reason}")
-IO.puts("expected sha256: #{Base.encode16(:crypto.hash(:sha256, payload), case: :lower)}")
-IO.puts("raw sha256:      #{summary.raw_sha256}")
-
-if raw == payload do
-  IO.puts("PASS: received bytes equal the transmitted synthetic pattern exactly")
-else
-  IO.puts("FAIL: received #{byte_size(raw)} bytes, expected #{byte_size(payload)}")
-  IO.puts("raw preview: #{Base.encode16(binary_part(raw, 0, min(32, byte_size(raw))))}")
-  exit({:shutdown, 1})
+  {:error, reason} ->
+    IO.puts("Not armed or setup failed: #{inspect(reason)} — no transmission performed.")
+    exit({:shutdown, 1})
 end

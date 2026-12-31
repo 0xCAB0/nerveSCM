@@ -908,10 +908,53 @@ untouched. Physical bench: Pi UTC within +0.035 s ± 0.057 s of the host
 (round-trip measurement); adapter identity re-confirmed (BG00Y1S3);
 **loopback attempt 1 FAILED — plug not fitted**: 14 noise bytes on a
 floating RX arrived before the transmit, session finalized cleanly with 0
-losses (recorder preserved what it saw, no filtering). Diagnostic kept
+losses (recorder preserved what it saw, no filtering).
+*[Superseded by D38: the setup description was wrong — the NUM was powered
+and W35A1 attached to the adapter; the write went toward the controller.
+The diagnosis "plug not fitted / floating RX" is withdrawn; see D38 and
+the incident note.]* Diagnostic kept
 under `.private/reports/recorder-20261231/loopback-attempt-1/`. Next
 physical action: fit/verify the TX→RX plug and re-run. G04/G05 not
 advanced; single-channel direction stays `unknown`; D4/D6–D7 unchanged.
+
+## D38 · Attempt-1 record corrected; bench safeguards; evidence searches (2026-12-31)
+
+**Supersedes D37's loopback diagnosis.** The owner reports that during
+"loopback attempt 1" the **NUM was powered, W35A1 was attached to the
+Waveshare, and the XP serial port was disconnected**: the harness
+attempted a 548-byte write toward the controller, not a disconnected
+loopback. Delivery and interpretation by the NUM are unknown; the owner
+observed no unexpected movement and reported a successful calibration
+after restoring XP. The "plug not fitted / floating RX" diagnosis is
+withdrawn; the timing facts stand (first chunk at +15.5 ms preceded the
+*programmed* +150 ms write; the actual write timestamp was not recorded —
+a harness gap now fixed). The 14 bytes (`00 00 10 05 01 …`) remain
+**source-unidentified and uninterpreted**; the incident is excluded from
+normal traffic, loopback qualification, pairing and G05. A CNC technician
+must review the unintended transmission before production use. Original
+evidence hash-preserved and unchanged; incident note:
+`.private/reports/recorder-20261231/incident-note-20261231.md`.
+
+**Safeguards (regressions first, 9 new fake-transport tests):** bench
+scripts and the regenerated Livebook notebook are hardware-free by
+default; a fresh single-use typed confirmation follows a physical
+checklist (software cannot verify wiring); the transmitter waits for the
+session's `on_ready` signal (never a timer); failed setup aborts pending
+writes; every exit releases the port and stops the GenServer; script and
+notebook share `BenchCheck.evaluate/1` pass criteria (transmitter
+completed, closed `duration_limit` session, 548 byte-exact bytes,
+independently computed SHA-256 match, zero gaps/losses). Transmit code
+stays in `bench/`, outside `lib/` and `app/`. Recorder suite: **43 tests**;
+app 247 and notebook 33 unchanged; locks unchanged.
+
+**Offline searches:** W35A1 is absent from the corpus (the NUM-manual
+"W35" hits are %W35.x PLC words); best leads are sheet 64/P36 (PC↔CNC
+crossover) and the W30SQx cable-schedule family (sheets 92–93) — the
+W35A1 schedule sheet is not yet photographed. No existing serial trace on
+disk (Portmon attach failed, Y16); F01 must ask the SCM/NUM service
+contact. G02 package and G01 proposal prepared
+(`.private/reports/d38-20261231/`); both gates stay open. G04/G05 not
+advanced; single-channel direction stays `unknown`.
 
 ## D1 · Private material location
 
