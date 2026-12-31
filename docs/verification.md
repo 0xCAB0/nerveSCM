@@ -843,3 +843,37 @@ data after a valid prefix) passed by design. Full output:
 * G02 owner disposition pending against the final SHA (D32 + D33); Sprint 3B
   still blocked on an admitted recording. D4/D6–D7 open; no protocol claim
   made or selected.
+
+## 2026-12-31 · Disconnected Pi bench: USB-serial enumeration (D35)
+
+Owner-directed bench step, **no machine access**: the Waveshare USB-to-
+RS232/485/422/TTL adapter (SKU 23996, FT232RNL, galvanic isolation) was moved
+from the machine vicinity to the bench Raspberry Pi (Nerves Livebook), with
+the **DB9 left disconnected from the CNC**. No serial port was opened, no
+byte was sent or received, and no machine-side discovery was performed.
+
+* Method: `ssh livebook@192.168.77.101` (firmware-default credentials as
+  documented in `tools/pi_wifi.livmd`), then `Circuits.UART.enumerate()` in
+  the firmware's Elixir shell. Enumeration lists devices only; it opens no
+  port and transmits nothing. Circuits.UART ran **only inside the Pi's
+  firmware** — it was not added to `app/`, whose dependencies, locks and
+  no-transport architecture guards are unchanged.
+* Result (verbatim): `%{"ttyAMA1" => %{}, "ttyS0" => %{}, "ttyUSB0" =>
+  %{description: "FT232R USB UART", serial_number: "BG00Y1S3",
+  manufacturer: "FTDI", vendor_id: 1027, product_id: 24577}}`.
+  `ttyUSB0` is the adapter (FTDI VID 0x0403 / PID 0x6001, consistent with
+  FT232RNL); `ttyAMA1`/`ttyS0` are the Pi's onboard UARTs, not the adapter.
+* Vendor documentation check: Waveshare's wiki confirms the 3.3 V/5 V
+  selector switches only the TTL-side level translator; the RS232 DB9 is
+  unaffected. The selector was left at 3.3 V (TTL side unused).
+
+### What this does and does not establish
+
+* Proves: the adapter enumerates on the Pi, the FTDI driver binds, and the
+  device is addressable as `ttyUSB0` for a future receive-only recorder.
+* Does **not** prove: RS232 wiring/crossover correctness (F03 open), any
+  baud/framing on the wire, or machine connectivity. 115200 8O1 remains
+  software-reported only (D23); no electrical measurement exists.
+* G04 remains unapproved; the draft plan
+  (`.private/reports/g04-observation-plan-draft-2026-12-31.md`) now carries
+  the adapter identification. No recording is authorized by this step.

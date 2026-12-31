@@ -800,6 +800,42 @@ reads were not adopted (no strict memory limit was required). No new XP
 observation, serial handle, protocol request or machine change is implied;
 Sprint 3B and the hardware gates are unchanged.
 
+## D34 · USB-serial attachment reported; G04 observation plan drafted, no access (2026-12-31)
+
+The owner reported a USB-serial adapter connected to the machine and asked
+for a connectivity check. **No port was opened, no byte was sent or received,
+and no discovery was performed**: live connection, port opening, discovery
+and transmission remain outside the hard scope boundary, and Sprint 3B is
+still blocked (no admitted recording). A draft G04 observation plan was
+written for owner approval and CNC technician review at
+`.private/reports/g04-observation-plan-draft-2026-12-31.md` (git-ignored).
+It proposes one bounded, passive, receive-only tap recording with electrical
+bit-time measurement first (no baud selected by assumption), a receive-only
+recorder that does not exist yet and must be bench-tested offline, and the
+F05/G05 custody and admission path. The adapter's attachment point is
+unverified; the plan requires technician verification (and removal if it
+loads the live link) before anything else. D4, D6–D7, G01–G05 and all
+hardware gates are unchanged. This entry records the draft only; it is not
+an approval and authorizes no machine access.
+
+## D35 · Adapter identified; disconnected Pi bench enumeration only (2026-12-31)
+
+The owner identified the adapter as a Waveshare USB-to-RS232/485/422/TTL
+(SKU 23996, FT232RNL, galvanic isolation), originally attached to the RS232
+interface that normally runs to the XP operator PC. Per the owner's
+direction it was moved to the bench Raspberry Pi (Nerves Livebook) with the
+**DB9 disconnected from the CNC**, and `Circuits.UART.enumerate()` was run
+there: `ttyUSB0` = FTDI FT232R (VID 0x0403 / PID 0x6001, serial BG00Y1S3).
+This is a disconnected-bench step (F06 territory), not machine access: no
+port was opened, nothing was transmitted, and Circuits.UART was used only
+inside the Pi firmware — never added to the replay application, whose
+no-transport guards and locks are unchanged. The 3.3 V selector affects only
+the unused TTL side (vendor wiki verified); RS232 DB9 levels are unaffected.
+Enumeration proves USB presence and driver binding only — not wiring, baud,
+framing or connectivity. 115200 8O1 stays software-reported (D23); D4/D6–D7
+and every G04/F05/G05 gate are unchanged. Evidence: `docs/verification.md`
+(2026-12-31 entry); adapter identity added to the draft G04 plan.
+
 ## D1 · Private material location
 
 The README's proposed layout (`.private/originals`, `.private/research`) was
