@@ -9,7 +9,8 @@ review's residual findings V8–V11 (D32) and the owner-authorized notebook
 repairs S05–S06 (D33) are implemented and await owner
 review (G02). The pure engine lives in `app/lib/scm_record/`,
 the replay-only LiveView in `app/lib/scm_record_web/`, and the standalone
-field tools in `tools/`.
+field tools in `tools/`, and the standalone receive-only recorder
+(bench-only, D36) in `recorder/`.
 
 All private owner material lives under `.private/` only (decision D26,
 supersedes D1's location choice): the research corpus `.private/docs/`
@@ -59,7 +60,9 @@ material as the technical reference, never as software to execute.
   the real-browser viewer check (44 checks, needs host chromium and node,
   starts and stops the loopback viewer itself).
   `python3 ../tools/verify_journal.py <dir>` verifies one host journal
-  read-only (D33).
+  read-only (D33). The standalone recorder (D36) is tested from
+  `recorder/` with `mix test` (24 synthetic tests, no device); see
+  recorder/README.md.
   Hex 2.8.0 bootstrap is recorded in the README; never update committed
   locks silently.
 
@@ -67,7 +70,11 @@ material as the technical reference, never as software to execute.
 
 - No live CNC connection, serial port opening, discovery, UART
   transmission, read requests, write commands, PLC or NC changes, or
-  device configuration.
+  device configuration. Sole bench exception (D35/D36, owner-directed):
+  the receive-only recorder and bench scripts may open the USB adapter
+  **with the DB9 disconnected from the CNC**; machine connection of any
+  kind still requires the approved G04 observation plan. The recorder has
+  no transmit API; the bench transmitter is separate and bench-only.
 - Do not execute legacy binaries, load the Windows driver, start
   CNC-related network services, or bypass safety mechanisms.
 - Do not commit the owner's documents, raw captures, configuration, or

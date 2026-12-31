@@ -1,0 +1,86 @@
+# Pi Wi-Fi setup (Nerves Livebook)
+
+General device preparation for the bench Raspberry Pi running **Nerves
+Livebook** (e.g. `nerves_livebook_rpi4.fw`). Import this notebook into the
+device's Livebook UI (http://nerves.local or its Ethernet/IP address) and
+run the cells top to bottom.
+
+**Scope note:** ordinary network setup only. This is unrelated to the SCM
+Record 132 TV observer: no serial port, CNC transport, machine discovery or
+machine-related service is involved (README / AGENTS.md scope boundary).
+
+**Credentials:** the passphrase is entered in a masked input below. It is
+never stored in this notebook or the repository. `VintageNetWiFi` persists
+the configuration on the device (`/data`), so Wi-Fi survives reboots.
+
+## 1. Inputs
+
+```elixir
+ssid_input = Kino.Input.text("SSID")
+pass_input = Kino.Input.password("Passphrase (leave empty for an open network)")
+```
+
+## 2. Configure wlan0
+
+```elixir
+ssid = Kino.Input.read(ssid_input)
+pass = Kino.Input.read(pass_input)
+
+if pass == "" do
+  VintageNet.configure("wlan0", %{
+    type: VintageNetWiFi,
+    vintage_net_wifi: %{networks: [%{ssid: ssid, key_mgmt: :none}]},
+    ipv4: %{method: :dhcp}
+  })
+else
+  VintageNetWiFi.quick_configure(ssid, pass)
+end
+```
+
+## 3. Wait for the connection
+
+Polls up to 90 s. `:internet` means VintageNet verified upstream
+connectivity; `:lan` means associated but no verified internet.
+
+```elixir
+status =
+  Enum.reduce_while(1..45, nil, fn _, _ ->
+    case VintageNet.get(["interface", "wlan0", "connection"]) do
+      :internet -> {:halt, :internet}
+      :lan -> {:halt, :lan}
+      s -> Process.sleep(2000); {:cont, s}
+    end
+  end)
+
+{status, VintageNet.get(["interface", "wlan0", "addresses"])}
+```
+
+## 4. Status (re-runnable any time)
+
+```elixir
+{VintageNet.get(["interface", "wlan0", "connection"]),
+ VintageNet.get(["interface", "wlan0", "addresses"])}
+```
+
+## Troubleshooting
+
+- Recent device log: `RingLogger.next()` (look for `wpa_supplicant`
+  auth/association failures).
+- Full overview: `VintageNet.info` (secrets are redacted).
+- Some WPA2/WPA3-mixed access points reject `quick_configure`'s default
+  key management. A plain WPA2-PSK configuration can work instead:
+  `VintageNet.configure("wlan0", VintageNetWiFi.Cookbook.wpa_psk(ssid, pass))`.
+- Forget the network: `VintageNet.reset("wlan0")`.
+
+## Alternative: IEx over SSH
+
+The firmware exposes an IEx shell (`ssh livebook@<device-ip>`, default
+password `nerves`). The same call works there:
+
+```text
+VintageNetWiFi.quick_configure("your-ssid", "your-passphrase")
+```
+
+**Caution:** the SSH IEx shell echoes input lines, so a passphrase typed
+or piped there appears in the terminal/session log. Prefer the masked
+Livebook input above when the session may be recorded.

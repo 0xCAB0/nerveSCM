@@ -47,6 +47,7 @@ checklist, supporting evidence and remaining prerequisites.
 │   ├── test/                   # ExUnit suites; synthetic fixtures only
 │   ├── mix.exs / mix.lock      # locked viewer dependencies
 │   └── config/                 # dev/test only; no production config
+├── recorder/                   # standalone receive-only recorder (D36, bench-only)
 ├── tools/                      # standalone calibration notes and XP host metadata
 ├── docs/                       # tracked engineering logs ONLY (D1/D26):
 │   └── decisions.md / verification.md
@@ -183,6 +184,19 @@ timer-free: cursor commands only (`reset/back/next/last/seek`), paginated
 timeline rows, per-event raw hex and capture spans, BCC hypothesis
 comparison (all-candidate vs qualifying statistics), parser diagnostics,
 current observations and separately preserved last-known values.
+
+## Receive-only recorder (bench only, D36)
+
+`recorder/` is a standalone Mix project (outside `app/`, whose no-transport
+architecture and dependency set are unchanged). It records one bounded,
+receive-only serial session — device selected by FTDI serial number, exact
+raw bytes, monotonic µs timestamps with UTC kept separately, explicit
+zero-byte loss markers for discontinuities, SHA-256 verification — and
+exports a manifest + evidence map accepted by the capture import pipeline.
+**Machine connection still requires the approved G04 observation plan**;
+until then the DB9 stays disconnected from the CNC. See
+[recorder/README.md](recorder/README.md) for commands, bench scripts and
+limits.
 
 ## Real recordings (capture rules)
 

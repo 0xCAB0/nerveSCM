@@ -836,6 +836,52 @@ framing or connectivity. 115200 8O1 stays software-reported (D23); D4/D6–D7
 and every G04/F05/G05 gate are unchanged. Evidence: `docs/verification.md`
 (2026-12-31 entry); adapter identity added to the draft G04 plan.
 
+## D36 · Standalone receive-only recorder implemented; bench-only (2026-12-31)
+
+Owner-directed development task, executed entirely offline and on the
+disconnected bench. New standalone Mix project `recorder/` (app
+`:scm_recorder`, version 0.1.0) **outside `app/`**: the replay application,
+its reviewed dependency set, locks and no-transport architecture guards are
+unchanged (247 tests still green). The recorder's only dependency is
+`circuits_uart` 1.7.0, locked in `recorder/mix.lock` — the concrete,
+owner-approved need for a receive-only transport.
+
+* **No transmission API**: the `Transport` behaviour has no write callback;
+  `NoTransmitTest` scans every lib source for transmit-capable calls. The
+  test transmitter is a separate bench script (`recorder/bench/`), never
+  referenced by the recorder.
+* **Identity by FTDI serial** (BG00Y1S3 for the Waveshare 23996), never by
+  `ttyUSB*` name; zero/multiple matches fail closed.
+* **Exact bytes** in `raw.bin`; **monotonic µs** `time_us` elapsed from
+  session start, UTC kept separately (`receive-log.jsonl`, manifest);
+  provenance in `acquisition.json` (adapter identity, port config, bounds,
+  versions, digests). Port settings are the `configured` tier only; the
+  `measured` tier stays empty — the tool measures nothing electrically.
+* **Discontinuities**: a read error/disconnect becomes a **zero-byte loss**
+  (unknown quantity — no byte count invented) plus a gap record with
+  `context.loss_ref`, then the session stops (no retry). Crashes preserve
+  the partial recording marked `closed: false`; an abrupt kill leaves raw +
+  log without a manifest.
+* **Bounds**: duration (default 300 s), raw bytes (default 512 KiB),
+  records (≤ 10 000) and an export budget under the importer's 4 MiB bound;
+  SHA-256 of raw and export verified by re-reading; fresh output directory
+  only. **Single channel ⇒ direction `unknown`**; no pairing is claimed.
+* **Admission compatibility**: exports carry `origin: "recorded"` (the
+  acquisition path, not machine provenance) with explicit synthetic
+  scope/source labels for bench material. Verified against the real
+  pipeline: clean and gap captures import, qualify and decode; altered
+  export/raw and unrelated exports are rejected; a capture **generated on
+  the Pi under Nerves Livebook** (OTP 29, Elixir 1.20.4) imports on the host
+  with all 281 raw bytes accounted. 24 recorder tests, deterministic
+  scripted transport and fake clock; no device opened in any test.
+
+G04/G05 are **not** closed or advanced by this work: no machine recording
+exists, no wire measurement was made, and machine connection still requires
+the approved observation plan. Software receive-only is not electrical
+passivity (UART open may assert DTR/RTS); the wiring review remains a G04
+blocking item. Evidence: `docs/verification.md` (2026-12-31, D36) and
+`.private/reports/recorder-20261231/`.
+
 ## D1 · Private material location
 
 The README's proposed layout (`.private/originals`, `.private/research`) was

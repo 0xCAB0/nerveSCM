@@ -21,5 +21,8 @@ docs/*
 app/_build/
 app/deps/
 app/erl_crash.dump
+recorder/_build/
+recorder/deps/
+recorder/erl_crash.dump
 *.beam
 .elixir_ls/

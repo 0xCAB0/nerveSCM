@@ -29,6 +29,7 @@ separate from test results. See the [decision log](docs/decisions.md) and
 | Review tasks S01–S04 · D31 | Implemented; owner review pending | Evidence admission, recorded pairing, one measurement policy and a failing-closed storage boundary. `d58b352`, `8be3abb`, `ff140cb` · 224 tests, 44 browser checks. |
 | Residual findings V8–V11 · D32 | Implemented; owner review pending | Global loss scope, an admission-to-qualification path, non-message pairing rules and containment-before-read with single-read digest binding. `1c05247` · 247 tests, 44 browser checks. |
 | Notebook repairs S05–S06 · D33 | Implemented; owner review pending | Committed-sample accounting, a read-only journal verifier, Active/instance/rate qualification and error-gap/query-bound visibility. `93c6439` · 33 notebook tests. |
+| Receive-only recorder · D36 | Implemented; bench-only, owner review pending | Standalone `recorder/` project outside `app/`: FTDI-serial selection, no transmit API, monotonic µs + separate UTC, zero-byte losses, bounded capture, SHA-256, admission-compatible exports (verified incl. a Pi-generated capture under Nerves). 24 recorder tests; app suite unchanged at 247. G04/G05 not advanced. |
 
 The manufacturer-tool link is the leading **channel hypothesis**; its wire
 format is undocumented. UNI-TELWAY framing and UNI-TE services remain

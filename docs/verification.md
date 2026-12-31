@@ -877,3 +877,56 @@ byte was sent or received, and no machine-side discovery was performed.
 * G04 remains unapproved; the draft plan
   (`.private/reports/g04-observation-plan-draft-2026-12-31.md`) now carries
   the adapter identification. No recording is authorized by this step.
+
+## 2026-12-31 · Receive-only recorder (D36): offline tests, admission compatibility, Nerves bench run
+
+Owner-directed development; **no machine access**. All recorder tests use a
+scripted synthetic transport and a deterministic fake clock; the only
+hardware involved was the disconnected bench Pi (DB9 unplugged from the
+CNC). Environment: host Elixir 1.19.7 / OTP 28 (nix shell); bench Pi Nerves
+Livebook Elixir 1.20.4 / OTP 29.
+
+### Executed checks
+
+* `recorder/`: `mix format --check-formatted`, `mix compile
+  --warnings-as-errors`, `mix test` — **24 tests, 0 failures** (device
+  selection by serial, byte-exactness, 512-byte chunk splitting, zero-byte
+  loss + gap on read error, crash preservation, open-failure fail-closed,
+  duration/size/record/export bounds, non-empty-dir refusal, byte-identical
+  determinism, no-transmit source scan and behaviour check).
+* `app/`: `mix regression` — **247 tests, 0 failures**; the application,
+  its dependencies and both of its lockfiles are unchanged by D36.
+* `python3 -B tools/test_calibration.py -b` — 33 tests, OK (unchanged).
+* **Admission compatibility** (script and output:
+  `.private/reports/recorder-20261231/`): two synthetic recorder captures
+  (clean; with a simulated disconnect) under `.private/captures/` import
+  through `ScmRecord.Capture.import/1` with every raw byte accounted
+  (289/289 and 256/256), qualify, and decode (the gap capture yields a gap
+  marker event). Tamper checks on copies: altered export →
+  `evidence_derived_digest_mismatch`; appended raw byte → `raw_size_mismatch`;
+  unrelated export → `capture_session_mismatch`. Originals untouched.
+* **Nerves compatibility**: recorder modules compiled and ran inside the
+  Pi's Livebook shell (`Code.compile_string/1`); a synthetic session
+  produced a 281-byte capture with one gap. That **Pi-generated capture was
+  copied to the host and admitted** by the real pipeline (281/281 bytes,
+  1 gap marker). No port was opened on the Pi; the adapter stayed
+  disconnected from the CNC.
+
+### Limits and outstanding
+
+* No hardware loopback or transmitter run was executed yet (physical-team
+  tasks 2–3); `recorder/bench/loopback.exs` and `bench/transmitter.exs` are
+  provided for that check, BENCH ONLY.
+* No electrical wire measurement exists; 115200 8O1 remains host-reported
+  (D23). The recorder's port settings are `configured` evidence only.
+* Software receive-only ≠ electrical passivity: opening a UART may assert
+  DTR/RTS; the G04 wiring review must prevent interference with the PC–NUM
+  link. One USB UART channel cannot establish direction; all records are
+  `unknown` and no pairing is claimed.
+* `Capture.list/1` reports manifests at the capture-root level only
+  (pre-existing behaviour); per-capture subdirectories are imported by
+  explicit manifest path, which is the admission path used here.
+* The owner-reported "native ARM64 parser tests 8/8" is separate from this
+  entry; the app's parser suite was not built for ARM in this session.
+* G04/G05 remain open; Sprint 3B is still blocked on an admitted machine
+  recording. D4/D6–D7 unchanged.
